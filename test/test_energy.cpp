@@ -1,0 +1,40 @@
+// g++ -std=c++17 -Iinclude -I<ArduinoJson>/src test/test_energy.cpp -o t && ./t
+#include <cassert>
+#include <cstdlib>
+#include <iostream>
+#include "energy.h"
+int main() {
+  setenv("TZ", "GMT0BST,M3.5.0/1,M10.5.0", 1); tzset();
+  assert(parseIso("2026-07-01T00:00:00+01:00") == parseIso("2026-06-30T23:00:00Z"));
+  assert(parseIso(nullptr) == 0);
+  assert(isoUtc(parseIso("2024-02-29T12:34:56Z")) == "2024-02-29T12:34:56Z");
+  assert(isoUtc(localMidnight(2026, 7, 1)) == "2026-06-30T23:00:00Z");
+  assert(isoUtc(localMidnight(2027, 0, 5)) == "2026-12-05T00:00:00Z");
+  assert(localMidnight(2026, 3, 30) - localMidnight(2026, 3, 29) == 23 * 3600);
+  assert(localMidnight(2026, 10, 26) - localMidnight(2026, 10, 25) == 25 * 3600);
+  assert(productCode("E-1R-AGILE-24-10-01-C") == "AGILE-24-10-01");
+  assert(productCode("G-1R-VAR-22-11-01-A") == "VAR-22-11-01");
+  assert(fabs(gasKwh(1, true, 39.5) - 11.2206) < 0.001 && gasKwh(5, false, 39.5) == 5);
+  assert(inWindow(1800, 30, 450) && !inWindow(27000, 30, 450) && inWindow(0, 1410, 420));
+  JsonDocument d;
+  deserializeJson(d, R"({"properties":[{"moved_out_at":"2020-01-01T00:00:00Z","electricity_meter_points":[{"mpan":"old","meters":[],"agreements":[{"tariff_code":"x"}]}]},
+   {"moved_out_at":null,"electricity_meter_points":[
+    {"mpan":"exp","is_export":true,"meters":[{"serial_number":"e"}],"agreements":[{"tariff_code":"E-1R-OUTGOING-A"}]},
+    {"mpan":"123","is_export":false,"meters":[{"serial_number":"a"},{"serial_number":"b"}],"agreements":[
+      {"tariff_code":"E-1R-VAR-22-11-01-C","valid_from":"2023-01-01T00:00:00Z","valid_to":"2026-07-01T00:00:00+01:00"},
+      {"tariff_code":"E-1R-AGILE-24-10-01-C","valid_from":"2026-07-01T00:00:00+01:00","valid_to":null}]}],
+    "gas_meter_points":[{"mprn":"9","meters":[{"serial_number":"g"}],"agreements":[{"tariff_code":"G-1R-VAR-22-11-01-C","valid_from":"2023-01-01T00:00:00Z","valid_to":null}]}]}]})");
+  Fuel e, g; parseAccount(d, e, g);
+  assert(e.point == "123" && e.serials.size() == 2 && g.point == "9");
+  assert(agreementAt(e, parseIso("2026-06-30T22:59:00Z"))->tariff == "E-1R-VAR-22-11-01-C");
+  assert(agreementAt(e, parseIso("2026-06-30T23:00:00Z"))->tariff == "E-1R-AGILE-24-10-01-C");
+  assert(!agreementAt(e, 1));
+  deserializeJson(d, R"({"results":[{"value_inc_vat":30,"valid_from":"2026-01-01T00:00:00Z","valid_to":null,"payment_method":"NON_DIRECT_DEBIT"},
+   {"value_inc_vat":25.5,"valid_from":"2026-01-01T00:00:00Z","valid_to":null,"payment_method":"DIRECT_DEBIT"}]})");
+  auto r = parseRates(d);
+  assert(r.size() == 1 && rateAt(r, parseIso("2026-05-01T00:00:00Z")) == 25.5 && std::isnan(rateAt(r, 1)));
+  deserializeJson(d, R"({"results":[{"consumption":0.25,"interval_start":"2026-07-01T00:30:00+01:00","interval_end":"x"}]})");
+  auto s = parseSlots(d);
+  assert(s.size() == 1 && s[0].used == 0.25 && isoUtc(s[0].from) == "2026-06-30T23:30:00Z");
+  std::cout << "all passed\n";
+}

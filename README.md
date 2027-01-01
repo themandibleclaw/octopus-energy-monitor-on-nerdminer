@@ -1,1 +1,20 @@
 # octopus-energy-monitor-on-nerdminer
+
+Octopus energy monitor for the 2.8" ESP32 display (CYD).
+
+Shows the last complete day, the bill so far, a forecast, account balance and a 14-day chart.
+
+## Set up
+1. Install VS Code with the pioarduino (or PlatformIO) extension and open this folder.
+2. Copy `include/secrets.example.h` to `include/secrets.h` and fill it in.
+   Your API key and account number are in your Octopus online account, under API access.
+3. Back up the original firmware if you may want the miner back:
+   `esptool.py read_flash 0 0x400000 miner-backup.bin`
+4. Plug in by USB and run `pio run -e cyd -t upload`. If the upload cannot connect, hold BOOT while it starts.
+5. Colours inverted or wrong? Use `-e cyd2usb` instead.
+
+## Limits
+- Octopus publishes half-hourly readings about a day late, so this is not live.
+- The bill is an estimate: the gas calorific value varies, and credits or discounts are not included.
+- Economy 7 night hours must be set in `secrets.h`; other multi-rate tariffs are not supported.
+- The API key is stored unencrypted on the device. Regenerate it if you give the device away.
