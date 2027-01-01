@@ -44,7 +44,30 @@ int main() {
     {"readAt":"2026-07-01T00:30:00+00:00","consumptionDelta":500},{"readAt":"2026-07-01T01:00:00+00:00","consumptionDelta":null}]}})");
   s = parseTelemetry(d);
   assert(s.size() == 2 && s[0].used == 0.25 && s[1].used == 0.5);
-  Tariff tf; tf.eco7 = true; tf.unit = {{0, 0, 30}}; tf.night = {{0, 0, 10}};
-  assert(tf.priceAt(3600, 30, 450) == 10 && tf.priceAt(43200, 30, 450) == 30);
+  SmartSlots none;
+  Tariff tf; tf.mode = Tariff::ECO7; tf.unit = {{0, 0, 40}}; tf.night = {{0, 0, 10}};
+  assert(tf.cost(1, 3600, 30, 450, none) == 10 && tf.cost(2, 43200, 30, 450, none) == 80);
+  tf.mode = Tariff::EV;
+  auto ev = [&](const char* t, const SmartSlots& x) { return tf.cost(2, parseIso(t), 30, 450, x); };
+  // 23:30-05:30 is UK local time, in winter and summer
+  assert(ev("2026-12-01T23:30:00Z", none) == 20 && ev("2026-12-01T23:00:00Z", none) == 80);
+  assert(ev("2026-12-02T05:00:00Z", none) == 20 && ev("2026-12-02T05:30:00Z", none) == 80);
+  assert(ev("2026-07-01T22:30:00Z", none) == 20 && ev("2026-07-02T04:30:00Z", none) == 80);
+  // A 10-minute daytime dispatch makes its whole half-hour cheap; a boost does not
+  deserializeJson(d, R"({"data":{"completedDispatches":[
+    {"start":"2026-12-01T14:05:00+00:00","end":"2026-12-01T14:15:00+00:00","delta":"-1.20","meta":{"source":"smart-charge"}},
+    {"start":"2026-12-01T16:00:00+00:00","end":"2026-12-01T16:30:00+00:00","delta":"-3","meta":{"source":"bump-charge"}}]}})");
+  auto ds = parseDispatches(d);
+  assert(ds.size() == 1 && fabs(ds[0].kwh - 1.2) < 1e-9);
+  auto one = smartSlots(ds);
+  assert(ev("2026-12-01T14:00:00Z", one) == 20 && ev("2026-12-01T14:30:00Z", one) == 80);
+  assert(ev("2026-12-01T16:00:00Z", one) == 80);
+  // 8 hours from 20:00 at 2 kWh an hour: cheap to 02:00, then the car's 1 kWh per slot is at peak
+  auto cap = smartSlots({{parseIso("2026-12-01T20:00:00Z"), parseIso("2026-12-02T04:00:00Z"), 16}});
+  assert(ev("2026-12-01T20:00:00Z", cap) == 20 && ev("2026-12-02T01:30:00Z", cap) == 20);
+  assert(fabs(ev("2026-12-02T02:00:00Z", cap) - 50) < 1e-6);
+  // The allowance resets at midday
+  auto noon = smartSlots({{parseIso("2026-12-01T06:00:00Z"), parseIso("2026-12-01T14:00:00Z"), 16}});
+  assert(ev("2026-12-01T11:30:00Z", noon) == 20 && ev("2026-12-01T13:30:00Z", noon) == 20);
   std::cout << "all passed\n";
 }

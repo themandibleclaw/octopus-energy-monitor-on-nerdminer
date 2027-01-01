@@ -20,5 +20,7 @@ Shows the last complete day, the bill so far, a forecast, account balance and a 
 - With an Octopus Home Mini, electricity use now and today's cost (without standing charge) also show. Gas is not live.
 - Octopus reportedly allows about 100 calls an hour, shared with its app. Raise `LIVE_SECONDS` if live data drops out.
 - The bill is an estimate: the gas calorific value varies, and credits or discounts are not included.
-- Economy 7 night hours must be set in `secrets.h`; other multi-rate tariffs are not supported.
+- Single-rate tariffs, Agile, Economy 7 (set its night hours in `secrets.h`) and Intelligent Octopus Go / Go Max are supported.
+- Intelligent Octopus Go: 23:30-05:30 and smart-charging half-hours are priced off-peak, up to 6 hours of charging
+  from midday to midday. Octopus may only return recent charging slots, so older daytime charging can be overpriced.
 - The API key is stored unencrypted on the device. Regenerate it if you give the device away.

@@ -34,6 +34,8 @@ uint32_t tokenAt = 0;
 std::string device;                  // Home Mini meter, empty if none
 bool deviceChecked = false;
 Tariff todayTariff;
+SmartSlots smart;                    // Intelligent Octopus Go charging slots
+bool smartFailed = false;
 time_t todayStart = 0;
 double todayKwh = NAN, todayPence = NAN, liveWatts = NAN;
 const uint16_t COL[2] = {TFT_CYAN, TFT_ORANGE};
@@ -117,6 +119,8 @@ String range(time_t from, time_t to) {
          "&period_to=" + String(isoUtc(to).c_str());
 }
 
+bool isIntelligentGo(const Agreement& ag) { return ag.tariff.find("-IOG-") != std::string::npos; }
+
 bool fetchTariff(int f, const Agreement& ag, time_t from, time_t to, Tariff& out) {
   const char* kind = f ? "gas" : "electricity";
   String base = String("/v1/products/") + productCode(ag.tariff).c_str() + "/" + kind +
@@ -128,10 +132,14 @@ bool fetchTariff(int f, const Agreement& ag, time_t from, time_t to, Tariff& out
     return true;
   };
   out = Tariff();
-  out.eco7 = ag.tariff.compare(0, 5, "E-2R-") == 0;
-  return rates("standing-charges", out.standing) &&
-         rates(out.eco7 ? "day-unit-rates" : "standard-unit-rates", out.unit) &&
-         (!out.eco7 || rates("night-unit-rates", out.night));
+  if (!rates("standing-charges", out.standing)) return false;
+  bool eco7 = ag.tariff.compare(0, 5, "E-2R-") == 0;
+  if (!eco7 && !isIntelligentGo(ag) && !rates("standard-unit-rates", out.unit)) return false;
+  if (!out.unit.empty()) return true;
+  if (!rates("day-unit-rates", out.unit)) return false;
+  if (out.unit.empty()) return rates("standard-unit-rates", out.unit);
+  out.mode = eco7 ? Tariff::ECO7 : Tariff::EV;
+  return rates("night-unit-rates", out.night);
 }
 
 time_t dayEnd(time_t start) {
@@ -165,9 +173,9 @@ bool fetchDays(int f, size_t a, size_t b, const Agreement& ag) {
     for (auto& s : slots) {
       if (s.from < d.start || s.from >= end) continue;
       double k = f ? gasKwh(s.used, GAS_IN_M3, GAS_CALORIFIC) : s.used;
-      double r = tariff.priceAt(s.from, ECO7_NIGHT_START, ECO7_NIGHT_END);
-      if (isnan(r)) { problem = "Tariff: missing rate"; return false; }
-      kwh += k; pence += k * r; n++;
+      double c = tariff.cost(k, s.from, ECO7_NIGHT_START, ECO7_NIGHT_END, smart);
+      if (isnan(c)) { problem = "Tariff: missing rate"; return false; }
+      kwh += k; pence += c; n++;
     }
     if (!n) continue;
     double sc = rateAt(tariff.standing, d.start);
@@ -190,6 +198,28 @@ void fetchFuel(int f) {
     fetchDays(f, i, j, *ag);
     i = j;
   }
+}
+
+// Intelligent Octopus Go only: when the car was smart-charged
+void fetchSmart() {
+  const Agreement* ag = agreementAt(fuels[0], time(nullptr));
+  if (!ag || !isIntelligentGo(*ag)) return;
+  JsonDocument d;
+  if (!graphql("{completedDispatches(accountNumber:\"" OCTOPUS_ACCOUNT "\")"
+               "{start end delta meta{source}}}", d)) {
+    smartFailed = true;
+    problem = "No car charging data: cost may be high";
+    return;
+  }
+  // Keep slots already seen: Octopus may only return recent ones
+  static std::map<time_t, Dispatch> seen;
+  for (auto& x : parseDispatches(d)) seen[x.from] = x;
+  while (seen.size() && seen.begin()->first < time(nullptr) - 40L * 86400) seen.erase(seen.begin());
+  std::vector<Dispatch> all;
+  for (auto& x : seen) all.push_back(x.second);
+  smart = smartSlots(all);
+  if (smartFailed) for (auto& day : days) day.done[0] = false;  // price those days again
+  smartFailed = false;
 }
 
 void findMini() {
@@ -222,7 +252,7 @@ void fetchToday() {
   for (auto& s : parseTelemetry(d)) {
     if (s.from < start) continue;
     kwh += s.used;
-    pence += s.used * todayTariff.priceAt(s.from, ECO7_NIGHT_START, ECO7_NIGHT_END);
+    pence += todayTariff.cost(s.used, s.from, ECO7_NIGHT_START, ECO7_NIGHT_END, smart);
   }
   todayKwh = kwh; todayPence = pence;  // pence is NAN if a rate is missing
 }
@@ -361,6 +391,7 @@ void refresh() {
     next.push_back(d);
   }
   days = next;
+  fetchSmart();
   fetchFuel(0);
   fetchFuel(1);
   if (!deviceChecked) findMini();

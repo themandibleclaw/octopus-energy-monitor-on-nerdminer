@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <algorithm>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -119,11 +122,51 @@ inline bool inWindow(time_t t, int startMin, int endMin) {
   return startMin <= endMin ? (m >= startMin && m < endMin) : (m >= startMin || m < endMin);
 }
 
+// Smart-charging slots on Intelligent Octopus Go
+struct Dispatch { time_t from = 0, to = 0; double kwh = 0; };
+struct SmartSlots {
+  std::set<time_t> cheap;            // half-hours where the whole home is off-peak
+  std::map<time_t, double> overCap;  // car kWh charged beyond the daily allowance
+};
+
+inline time_t halfHour(time_t t) { return t - t % 1800; }
+
+// The first capMin minutes of smart charging, midday to midday UK time, are off-peak.
+// Later car energy is billed at peak, whatever the time of day.
+inline SmartSlots smartSlots(std::vector<Dispatch> ds, int capMin = 360) {
+  std::sort(ds.begin(), ds.end(), [](const Dispatch& a, const Dispatch& b) { return a.from < b.from; });
+  SmartSlots out;
+  std::map<int, int> used;
+  for (auto& d : ds) {
+    if (d.to <= d.from) continue;
+    double perMin = d.kwh * 60 / (d.to - d.from);
+    for (time_t t = d.from; t < d.to; t += 60) {
+      time_t shifted = t - 12 * 3600;
+      struct tm l; localtime_r(&shifted, &l);
+      if (used[l.tm_year * 400 + l.tm_yday]++ < capMin) out.cheap.insert(halfHour(t));
+      else out.overCap[halfHour(t)] += perMin;
+    }
+  }
+  return out;
+}
+
 struct Tariff {
-  std::vector<Rate> standing, unit, night;
-  bool eco7 = false;
-  double priceAt(time_t t, int nightStart, int nightEnd) const {
-    return rateAt(eco7 && inWindow(t, nightStart, nightEnd) ? night : unit, t);
+  std::vector<Rate> standing, unit, night;  // unit is the day rate on two-rate tariffs
+  enum { SINGLE, ECO7, EV } mode = SINGLE;
+
+  // Pence for the energy used in the half-hour starting at t; NAN if a rate is missing
+  double cost(double kwh, time_t t, int eco7Start, int eco7End, const SmartSlots& smart) const {
+    double day = rateAt(unit, t);
+    if (mode == SINGLE) return kwh * day;
+    double low = rateAt(night, t);
+    if (mode == ECO7) return kwh * (inWindow(t, eco7Start, eco7End) ? low : day);
+    struct tm l; localtime_r(&t, &l);
+    int m = l.tm_hour * 60 + l.tm_min;
+    bool cheap = m >= 23 * 60 + 30 || m < 5 * 60 + 30 || smart.cheap.count(halfHour(t));
+    if (!cheap) return kwh * day;
+    auto o = smart.overCap.find(halfHour(t));
+    double car = o == smart.overCap.end() ? 0 : std::min(kwh, o->second);
+    return (kwh - car) * low + car * day;
   }
 };
 
@@ -155,6 +198,20 @@ inline std::vector<Slot> parseTelemetry(JsonDocument& doc) {
     if (isnan(wh)) continue;
     Slot s; s.from = parseIso(r["readAt"]); s.used = wh / 1000;
     out.push_back(s);
+  }
+  return out;
+}
+
+inline std::vector<Dispatch> parseDispatches(JsonDocument& doc) {
+  std::vector<Dispatch> out;
+  for (JsonObject r : doc["data"]["completedDispatches"].as<JsonArray>()) {
+    const char* src = r["meta"]["source"] | "";
+    if (strstr(src, "bump") || strstr(src, "BUMP")) continue;  // manual boost, not smart charging
+    Dispatch d;
+    d.from = parseIso(r["start"]); d.to = parseIso(r["end"]);
+    double k = number(r["delta"]);
+    d.kwh = isnan(k) ? 0 : fabs(k);  // import is negative
+    out.push_back(d);
   }
   return out;
 }
