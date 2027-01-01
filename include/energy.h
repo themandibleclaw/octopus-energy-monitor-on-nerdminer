@@ -176,21 +176,21 @@ inline double number(JsonVariantConst v) {
   return v.is<double>() ? v.as<double>() : NAN;
 }
 
-// Device ID of the Home Mini's electricity meter, or "" if there is none
-inline std::string findDevice(JsonDocument& doc, const std::string& mpan) {
-  for (JsonObject a : doc["data"]["account"]["electricityAgreements"].as<JsonArray>()) {
+// Device ID the Home Mini reports a meter under, or "" if there is none
+inline std::string findDevice(JsonDocument& doc, bool gas, const std::string& point) {
+  JsonArray ags = doc["data"]["account"][gas ? "gasAgreements" : "electricityAgreements"];
+  for (JsonObject a : ags) {
     JsonObject mp = a["meterPoint"];
-    if (mpan != (mp["mpan"] | "")) continue;
-    for (JsonObject m : mp["meters"].as<JsonArray>())
-      for (JsonObject d : m["smartDevices"].as<JsonArray>()) {
-        std::string id = d["deviceId"] | "";
-        if (id.size()) return id;
-      }
+    if (point != (mp[gas ? "mprn" : "mpan"] | "")) continue;
+    for (JsonObject m : mp["meters"].as<JsonArray>()) {
+      std::string id = m[gas ? "smartGasMeter" : "smartImportElectricityMeter"]["deviceId"] | "";
+      if (id.size()) return id;
+    }
   }
   return "";
 }
 
-// Half-hourly telemetry (Wh) to kWh slots
+// Half-hourly telemetry to kWh slots. Octopus reports Wh for gas too, not m3.
 inline std::vector<Slot> parseTelemetry(JsonDocument& doc) {
   std::vector<Slot> out;
   for (JsonObject r : doc["data"]["smartMeterTelemetry"].as<JsonArray>()) {

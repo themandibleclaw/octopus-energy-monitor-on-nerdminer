@@ -37,9 +37,11 @@ int main() {
   auto s = parseSlots(d);
   assert(s.size() == 1 && s[0].used == 0.25 && isoUtc(s[0].from) == "2026-06-30T23:30:00Z");
   deserializeJson(d, R"({"data":{"account":{"electricityAgreements":[
-    {"meterPoint":{"mpan":"exp","meters":[{"smartDevices":[{"deviceId":"no"}]}]}},
-    {"meterPoint":{"mpan":"123","meters":[{"smartDevices":[]},{"smartDevices":[{"deviceId":"00-AB"}]}]}}]}}})");
-  assert(findDevice(d, "123") == "00-AB" && findDevice(d, "zzz") == "");
+    {"meterPoint":{"mpan":"exp","meters":[{"smartImportElectricityMeter":{"deviceId":"no"}}]}},
+    {"meterPoint":{"mpan":"123","meters":[{"smartImportElectricityMeter":null},{"smartImportElectricityMeter":{"deviceId":"00-AB"}}]}}],
+    "gasAgreements":[{"meterPoint":{"mprn":"9","meters":[{"smartGasMeter":{"deviceId":"00-CD"}}]}}]}}})");
+  assert(findDevice(d, false, "123") == "00-AB" && findDevice(d, false, "zzz") == "");
+  assert(findDevice(d, true, "9") == "00-CD" && findDevice(d, true, "123") == "");
   deserializeJson(d, R"({"data":{"smartMeterTelemetry":[{"readAt":"2026-07-01T00:00:00+00:00","consumptionDelta":"250.0000"},
     {"readAt":"2026-07-01T00:30:00+00:00","consumptionDelta":500},{"readAt":"2026-07-01T01:00:00+00:00","consumptionDelta":null}]}})");
   s = parseTelemetry(d);

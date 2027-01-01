@@ -12,6 +12,7 @@ extern const uint8_t bundleEnd[] asm("_binary_x509_crt_bundle_end");
 static const char* API = "https://api.octopus.energy";
 static const uint32_t REFRESH_MS = 30UL * 60 * 1000;
 static const uint32_t TODAY_MS = 10UL * 60 * 1000;
+static const uint32_t GAS_MS = 30UL * 60 * 1000;  // gas meters only report every 30 minutes
 static const size_t CHUNK_DAYS = 4;  // days per request: fewer calls, but still fits in RAM
 #ifndef LIVE_SECONDS
 #define LIVE_SECONDS 90
@@ -31,13 +32,13 @@ double balance = NAN;
 String problem;
 String token;                        // GraphQL login, valid for an hour
 uint32_t tokenAt = 0;
-std::string device;                  // Home Mini meter, empty if none
+std::string device[2];               // Home Mini meter IDs, empty if none
 bool deviceChecked = false;
-Tariff todayTariff;
+Tariff todayTariff[2];
 SmartSlots smart;                    // Intelligent Octopus Go charging slots
 bool smartFailed = false;
-time_t todayStart = 0;
-double todayKwh = NAN, todayPence = NAN, liveWatts = NAN;
+time_t todayStart[2] = {0, 0};
+double todayKwh[2] = {NAN, NAN}, todayPence[2] = {NAN, NAN}, liveWatts = NAN;
 const uint16_t COL[2] = {TFT_CYAN, TFT_ORANGE};
 const uint16_t DIM = 0x8410;
 
@@ -224,43 +225,49 @@ void fetchSmart() {
 
 void findMini() {
   JsonDocument d;
-  if (!graphql("{account(accountNumber:\"" OCTOPUS_ACCOUNT "\"){electricityAgreements(active:true)"
-               "{meterPoint{mpan meters(includeInactive:false){smartDevices{deviceId}}}}}}", d))
+  if (!graphql("{account(accountNumber:\"" OCTOPUS_ACCOUNT "\"){"
+               "electricityAgreements(active:true){meterPoint{mpan meters(includeInactive:false)"
+               "{smartImportElectricityMeter{deviceId}}}}"
+               "gasAgreements(active:true){meterPoint{mprn meters(includeInactive:false)"
+               "{smartGasMeter{deviceId}}}}}}", d))
     return;                          // try again at the next refresh
-  device = findDevice(d, fuels[0].point);
+  for (int f = 0; f < 2; f++)
+    if (fuels[f].point.size()) device[f] = findDevice(d, f, fuels[f].point);
   deviceChecked = true;
 }
 
-// Today's electricity so far, from the Home Mini
-void fetchToday() {
+// Today's use so far, from the Home Mini
+void fetchToday(int f) {
   time_t now = time(nullptr);
   struct tm t; localtime_r(&now, &t);
   time_t start = localMidnight(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
-  if (start != todayStart) {
-    todayKwh = todayPence = NAN;
-    const Agreement* ag = agreementAt(fuels[0], now);
+  if (start != todayStart[f]) {
+    todayKwh[f] = todayPence[f] = NAN;
+    const Agreement* ag = agreementAt(fuels[f], now);
     String before = problem;
-    if (ag && fetchTariff(0, *ag, start, dayEnd(start), todayTariff)) todayStart = start;
+    if (ag && fetchTariff(f, *ag, start, dayEnd(start), todayTariff[f])) todayStart[f] = start;
     problem = before;
-    if (start != todayStart) return;
+    if (start != todayStart[f]) return;
   }
   JsonDocument d;
-  if (!graphql(String("{smartMeterTelemetry(deviceId:\"") + device.c_str() + "\",start:\"" +
+  if (!graphql(String("{smartMeterTelemetry(deviceId:\"") + device[f].c_str() + "\",start:\"" +
                isoUtc(start).c_str() + "\",end:\"" + isoUtc(now).c_str() +
                "\",grouping:HALF_HOURLY){readAt consumptionDelta}}", d)) return;
   double kwh = 0, pence = 0;
+  size_t n = 0;
   for (auto& s : parseTelemetry(d)) {
     if (s.from < start) continue;
-    kwh += s.used;
-    pence += todayTariff.cost(s.used, s.from, ECO7_NIGHT_START, ECO7_NIGHT_END, smart);
+    kwh += s.used; n++;
+    pence += todayTariff[f].cost(s.used, s.from, ECO7_NIGHT_START, ECO7_NIGHT_END, smart);
   }
-  todayKwh = kwh; todayPence = pence;  // pence is NAN if a rate is missing
+  if (!n) return;                    // nothing reported yet: don't claim zero
+  todayKwh[f] = kwh; todayPence[f] = pence;  // pence is NAN if a rate is missing
 }
 
 void fetchLive() {
   liveWatts = NAN;
   JsonDocument d;
-  if (!graphql(String("{smartMeterTelemetry(deviceId:\"") + device.c_str() +
+  if (!graphql(String("{smartMeterTelemetry(deviceId:\"") + device[0].c_str() +
                "\"){readAt demand}}", d)) return;
   time_t newest = time(nullptr) - 300;  // ignore anything older than 5 minutes
   for (JsonObject r : d["data"]["smartMeterTelemetry"].as<JsonArray>()) {
@@ -269,21 +276,28 @@ void fetchLive() {
   }
 }
 
+bool hasMini() { return device[0].size() || device[1].size(); }
+
 void drawLive() {
   char b[48];
-  tft.fillRect(0, 126, 320, 26, TFT_BLACK);
-  tft.setTextDatum(TL_DATUM); tft.setTextColor(DIM, TFT_BLACK);
-  tft.drawString("Now", 4, 131, 2);
-  tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-  if (isnan(liveWatts)) strcpy(b, "--");
-  else if (fabs(liveWatts) < 9999.5) snprintf(b, sizeof b, "%.0f W", liveWatts);
-  else snprintf(b, sizeof b, "%.1f kW", liveWatts / 1000);
-  tft.drawString(b, 34, 128, 4);
-  if (isnan(todayKwh)) return;
-  if (isnan(todayPence)) snprintf(b, sizeof b, "Today: %.1f kWh", todayKwh);
-  else snprintf(b, sizeof b, "Today: %.2f, %.1f kWh", todayPence / 100, todayKwh);
-  tft.setTextDatum(TR_DATUM); tft.setTextColor(DIM, TFT_BLACK);
-  tft.drawString(b, 316, 131, 2);
+  tft.fillRect(0, 125, 320, 33, TFT_BLACK);
+  if (device[0].size()) {
+    tft.setTextDatum(TL_DATUM); tft.setTextColor(DIM, TFT_BLACK);
+    tft.drawString("Now", 4, 134, 2);
+    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
+    if (isnan(liveWatts)) strcpy(b, "--");
+    else if (fabs(liveWatts) < 9999.5) snprintf(b, sizeof b, "%.0f W", liveWatts);
+    else snprintf(b, sizeof b, "%.1f kW", liveWatts / 1000);
+    tft.drawString(b, 34, 131, 4);
+  }
+  tft.setTextDatum(TR_DATUM);
+  for (int f = 0; f < 2; f++) {
+    if (isnan(todayKwh[f])) continue;
+    if (isnan(todayPence[f])) snprintf(b, sizeof b, "Today %.1f kWh", todayKwh[f]);
+    else snprintf(b, sizeof b, "Today %.2f, %.1f kWh", todayPence[f] / 100, todayKwh[f]);
+    tft.setTextColor(COL[f], TFT_BLACK);
+    tft.drawString(b, 316, f ? 141 : 125, 2);
+  }
 }
 
 void draw(time_t periodStart, time_t periodEnd) {
@@ -341,10 +355,10 @@ void draw(time_t periodStart, time_t periodEnd) {
     tft.drawString(b, x, 108, 2);
   }
 
-  if (device.size()) drawLive();
+  if (hasMini()) drawLive();
 
   // Last 14 days, stacked: electricity below, gas on top
-  const int base = 208, height = device.size() ? 52 : 76, n = 14, w = 22;
+  const int base = 208, height = hasMini() ? 48 : 76, n = 14, w = 22;
   size_t first = days.size() > n ? days.size() - n : 0;
   double peak = 1;
   for (size_t i = first; i < days.size(); i++)
@@ -418,14 +432,20 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t last = 0, lastToday = 0, lastLive = 0;
+  static uint32_t last = 0, lastToday = 0, lastGas = 0, lastLive = 0;
   static bool ran = false, mini = false;
   uint32_t wait = problem.length() ? 5UL * 60 * 1000 : REFRESH_MS;
   if (!ran || millis() - last > wait) { refresh(); last = millis(); ran = true; }
-  if (device.size()) {
+  if (hasMini()) {
     bool redraw = false;
-    if (!mini || millis() - lastToday > TODAY_MS) { fetchToday(); lastToday = millis(); redraw = true; }
-    if (!mini || millis() - lastLive > LIVE_SECONDS * 1000UL) { fetchLive(); lastLive = millis(); redraw = true; }
+    auto due = [&](int f, uint32_t& at, uint32_t every) {
+      if (device[f].empty() || (mini && millis() - at <= every)) return false;
+      at = millis();
+      return redraw = true;
+    };
+    if (due(0, lastToday, TODAY_MS)) fetchToday(0);
+    if (due(1, lastGas, GAS_MS)) fetchToday(1);
+    if (due(0, lastLive, LIVE_SECONDS * 1000UL)) fetchLive();
     mini = true;
     if (redraw) drawLive();
   }

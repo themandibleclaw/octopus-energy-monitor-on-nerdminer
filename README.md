@@ -17,7 +17,8 @@ Shows the last complete day, the bill so far, a forecast, account balance and a 
 
 ## Limits
 - Octopus publishes half-hourly readings about a day late, so the bill and chart lag by a day.
-- With an Octopus Home Mini, electricity use now and today's cost (without standing charge) also show. Gas is not live.
+- With an Octopus Home Mini, electricity use now and today's electricity and gas (without standing charges) also show.
+  Gas updates every 30 minutes, because that is how often the meter reports.
 - Octopus reportedly allows about 100 calls an hour, shared with its app. Raise `LIVE_SECONDS` if live data drops out.
 - The bill is an estimate: the gas calorific value varies, and credits or discounts are not included.
 - Single-rate tariffs, Agile, Economy 7 (set its night hours in `secrets.h`) and Intelligent Octopus Go / Go Max are supported.
