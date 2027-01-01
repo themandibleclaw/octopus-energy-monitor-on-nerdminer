@@ -15,6 +15,9 @@ compared with the day's average.
 2. Plug the board in with a USB data cable and press **Connect and install**. This replaces any miner software.
 3. Scan the code on the monitor's screen with your phone and fill in the page that opens.
 
+If you have more than one property or electricity meter, the monitor lists them on its screen. Tap BOOT to move down
+the list and hold it to choose. To choose again, tick **Choose a different home or meter** under More options in setup.
+
 Hold the BOOT button for 3 seconds to change settings later.
 
 ## Build it yourself
@@ -40,5 +43,6 @@ Before committing, turn on the hook that blocks `secrets.h` and `.bin` files (on
   from midday to midday. Octopus may only return recent charging slots, so older daytime charging can be overpriced.
 - The API key and Wi-Fi password are stored unencrypted on the board. Before giving it away, use **Erase all settings**
   in setup and regenerate the key.
+- One home is shown at a time. The balance covers the whole Octopus account, which can include several homes.
 - There are no automatic updates. Install again from the page, without erasing, to update.
 - An independent project, not made or endorsed by Octopus Energy.

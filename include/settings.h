@@ -1,6 +1,7 @@
 // Settings and the phone setup page. Board-independent, so it can be tested on a PC.
 #pragma once
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <functional>
@@ -9,6 +10,7 @@
 
 struct Settings {
   std::string ssid, pass, key, account;
+  std::string home;           // chosen home, if there are several
   int billDay = 1;            // day of month the bill period starts
   bool gasM3 = true;          // true: SMETS2 (API gives m3), false: SMETS1 (kWh)
   bool directDebit = true;    // others can pay a higher price
@@ -72,13 +74,20 @@ inline std::string applyForm(Settings& s, const std::function<std::string(const 
   std::string key = trim(field("key")), account = trim(field("account"));
   if (key.size()) {
     if (!isToken(key)) return "That API key doesn't look right. Copy it again from your Octopus account.";
-    if (key != n.key) n.account = "";      // a new key may belong to another account
+    if (key != n.key) n.account = n.home = "";  // a new key may belong to another account
     n.key = key;
   }
   if (n.key.empty()) return "Enter your Octopus API key.";
-  if (account.size()) {
+  // The form is pre-filled with the old account, which a new key may not open
+  bool stale = n.key != s.key && account == s.account;
+  if (account.size() && !stale) {
     if (!isToken(account)) return "That account number doesn't look right. It looks like A-1234ABCD.";
+    if (account != s.account) n.home = "";
     n.account = account;
+  }
+  if (field("rehome") == "1") {
+    n.home = "";
+    if (account == s.account) n.account = "";  // look at every account again
   }
 
   n.billDay = atoi(field("bill_day").c_str());
@@ -94,6 +103,28 @@ inline std::string applyForm(Settings& s, const std::function<std::string(const 
   s = n;
   return "";
 }
+
+// Turns one button into two actions: a tap, or holding it for a second
+class TapOrHold {
+ public:
+  enum Action { NONE, TAP, HOLD };
+  Action update(bool down, uint32_t now) {
+    if (!armed) {                    // ignore a press that began before we started
+      armed = !down;
+      return NONE;
+    }
+    if (down && !held) { held = true; fired = false; since = now; }
+    else if (down && !fired && now - since >= 1000) { fired = true; return HOLD; }
+    else if (!down && held) {
+      held = false;
+      if (!fired && now - since >= 30) return TAP;  // shorter is contact bounce
+    }
+    return NONE;
+  }
+ private:
+  bool armed = false, held = false, fired = false;
+  uint32_t since = 0;
+};
 
 inline std::string pageShell(const std::string& body) {
   return "<!doctype html><html lang=en><meta charset=utf-8>"
@@ -137,6 +168,8 @@ inline std::string setupPage(const Settings& s, const std::vector<NearbyWifi>& n
        "<label for=ssid_other>Hidden Wi-Fi name</label><input id=ssid_other name=ssid_other maxlength=32 autocapitalize=off>"
        "<label for=account>Octopus account number</label><input id=account name=account autocapitalize=characters value=\"" +
        escapeHtml(s.account) + "\"><small>Leave blank to find it automatically.</small>";
+  if (s.home.size())
+    h += "<label><input type=checkbox name=rehome value=1 style='width:auto'> Choose a different home or meter</label>";
   char cv[16]; snprintf(cv, sizeof cv, "%.1f", s.calorific);
   h += std::string("<label for=calorific>Gas calorific value</label><input id=calorific name=calorific type=number step=0.1 value=") + cv +
        "><small>Printed on your gas bill.</small>"

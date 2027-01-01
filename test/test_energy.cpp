@@ -24,8 +24,26 @@ int main() {
       {"tariff_code":"E-1R-VAR-22-11-01-C","valid_from":"2023-01-01T00:00:00Z","valid_to":"2026-07-01T00:00:00+01:00"},
       {"tariff_code":"E-1R-AGILE-24-10-01-C","valid_from":"2026-07-01T00:00:00+01:00","valid_to":null}]}],
     "gas_meter_points":[{"mprn":"9","meters":[{"serial_number":"g"}],"agreements":[{"tariff_code":"G-1R-VAR-22-11-01-C","valid_from":"2023-01-01T00:00:00Z","valid_to":null}]}]}]})");
-  Fuel e, g; parseAccount(d, e, g);
+  const time_t now = parseIso("2026-12-01T12:00:00Z");
+  std::vector<Home> homes; parseHomes(d, "A-1", now, homes);
+  assert(homes.size() == 1 && homes[0].label == "Home 1" && homes[0].id() == "123/9" && homes[0].account == "A-1");
+  Fuel e = homes[0].elec, g = homes[0].gas;
   assert(e.point == "123" && e.serials.size() == 2 && g.point == "9");
+  {  // two properties, one of them with two electricity meters and no gas
+    JsonDocument m;
+    deserializeJson(m, R"({"properties":[
+      {"address_line_1":"12 HIGH STREET","electricity_meter_points":[{"mpan":"1000000001111","meters":[],"agreements":[{"tariff_code":"E-1R-X-C","valid_from":"2023-01-01T00:00:00Z","valid_to":null}]}],
+       "gas_meter_points":[{"mprn":"555","meters":[],"agreements":[{"tariff_code":"G-1R-X-C","valid_from":"2023-01-01T00:00:00Z","valid_to":null}]}]},
+      {"address_line_1":"Flat #2, Caf\u00e9 Row","electricity_meter_points":[
+        {"mpan":"1000000002222","meters":[],"agreements":[{"tariff_code":"E-1R-X-C","valid_from":"2023-01-01T00:00:00Z","valid_to":null}]},
+        {"mpan":"1000000000000","meters":[],"agreements":[{"tariff_code":"E-1R-X-C","valid_from":"2020-01-01T00:00:00Z","valid_to":"2021-01-01T00:00:00Z"}]},
+        {"mpan":"1000000003333","meters":[],"agreements":[{"tariff_code":"E-1R-X-C","valid_from":"2023-01-01T00:00:00Z","valid_to":null}]}]},
+      {"address_line_1":"Next year","moved_in_at":"2027-06-01T00:00:00Z","electricity_meter_points":[{"mpan":"7","meters":[],"agreements":[{"tariff_code":"E","valid_from":"2023-01-01T00:00:00Z"}]}]}]})");
+    std::vector<Home> h; parseHomes(m, "A-2", now, h);
+    assert(h.size() == 3 && h[0].label == "12 HIGH STREET" && h[0].id() == "1000000001111/555");
+    assert(h[1].label == "Flat No 2, Caf? Row, meter 2222" && h[2].label == "Flat No 2, Caf? Row, meter 3333");
+    assert(h[2].gas.point.empty() && plainText("abcdefgh", 6) == "abcd..");
+  }
   assert(agreementAt(e, parseIso("2026-06-30T22:59:00Z"))->tariff == "E-1R-VAR-22-11-01-C");
   assert(agreementAt(e, parseIso("2026-06-30T23:00:00Z"))->tariff == "E-1R-AGILE-24-10-01-C");
   assert(!agreementAt(e, 1));

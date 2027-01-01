@@ -465,31 +465,48 @@ void draw(time_t periodStart, time_t periodEnd) {
   }
 }
 
+// Finds the meters to show, asking on the screen if there is more than one home
+bool findHome() {
+  status("Finding your meters...");
+  const char* badLogin = "Login failed. Hold BOOT to check your key";
+  std::vector<std::string> accounts;
+  if (cfg.account.size()) accounts.push_back(cfg.account);
+  else {
+    JsonDocument d;
+    if (graphql("{viewer{accounts{number}}}", d))
+      for (JsonObject a : d["data"]["viewer"]["accounts"].as<JsonArray>()) {
+        std::string number = a["number"] | "";
+        if (isToken(number) && accounts.size() < 10) accounts.push_back(number);
+      }
+    if (accounts.empty()) { problem = badLogin; return false; }
+  }
+  std::vector<Home> homes;
+  for (auto& account : accounts) {
+    JsonDocument doc;
+    if (!getJson(String("/v1/accounts/") + account.c_str() + "/", true, doc, "Account")) {
+      if (problem.endsWith("check API key")) problem = badLogin;
+      return false;
+    }
+    parseHomes(doc, account, time(nullptr), homes);
+  }
+  if (homes.empty()) { problem = "No meters found on your account"; return false; }
+  size_t at = homes.size();
+  for (size_t i = 0; i < homes.size(); i++) if (homes[i].id() == cfg.home) at = i;
+  if (homes.size() == 1) at = 0;
+  if (at == homes.size()) {
+    std::vector<std::string> labels;
+    for (auto& h : homes) labels.push_back(h.label);
+    at = pickHome(labels);
+  }
+  saveHome(homes[at].account, homes.size() > 1 ? homes[at].id() : "");
+  fuels[0] = homes[at].elec;
+  fuels[1] = homes[at].gas;
+  return true;
+}
+
 void refresh() {
   problem = "";
-  if (fuels[0].point.empty() && fuels[1].point.empty()) {
-    status("Finding your meters...");
-    if (cfg.account.empty()) {
-      JsonDocument d;
-      std::string found;
-      if (graphql("{viewer{accounts{number}}}", d))
-        found = d["data"]["viewer"]["accounts"][0]["number"] | "";
-      if (!isToken(found)) {
-        problem = "Login failed. Hold BOOT to check your key";
-        status(problem);
-        return;
-      }
-      saveAccount(found);
-    }
-    JsonDocument doc;
-    if (!getJson(String("/v1/accounts/") + cfg.account.c_str() + "/", true, doc, "Account")) {
-      if (problem.endsWith("check API key")) problem = "Login failed. Hold BOOT to check your key";
-      status(problem);
-      return;
-    }
-    parseAccount(doc, fuels[0], fuels[1]);
-    if (fuels[0].point.empty() && fuels[1].point.empty()) { status("No meters on account"); return; }
-  }
+  if (fuels[0].point.empty() && fuels[1].point.empty() && !findHome()) { status(problem); return; }
   time_t now = time(nullptr);
   struct tm t; localtime_r(&now, &t);
   int y = t.tm_year + 1900, m = t.tm_mon + 1;

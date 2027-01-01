@@ -22,6 +22,25 @@ int main(int argc, char**) {
   assert(apply(s, keep) == "" && s.ssid == "Cafe" && s.pass == "");
   // A new key clears the old account number
   assert(apply(s, with("key", "sk_live_other")) == "" && s.account == "");
+  // Choosing a different home forgets the saved one, and looks at every account again
+  s.account = "A-1"; s.home = "1/2"; s.key = "sk_live_abc123";
+  assert(apply(s, with("account", "A-1")) == "" && s.home == "1/2" && s.account == "A-1");
+  assert(setupPage(s, {}, "").find("name=rehome") != std::string::npos);
+  Form again = with("account", "A-1"); again["rehome"] = "1";
+  assert(apply(s, again) == "" && s.home == "" && s.account == "");
+  assert(setupPage(s, {}, "").find("name=rehome") == std::string::npos);
+  s.account = "A-1"; s.home = "1/2";
+  assert(apply(s, with("account", "A-2")) == "" && s.home == "" && s.account == "A-2");
+  // A new key drops the old account even though the form was pre-filled with it
+  Form swap = with("account", "A-2"); swap["key"] = "sk_live_new";
+  assert(apply(s, swap) == "" && s.key == "sk_live_new" && s.account == "");
+  // Button: a press from before is ignored, bounce is ignored, tap moves, hold chooses once
+  TapOrHold b;
+  assert(!b.update(true, 0) && !b.update(true, 2000) && !b.update(false, 2100));
+  assert(!b.update(true, 3000) && !b.update(false, 3010));
+  assert(!b.update(true, 4000) && b.update(false, 4200) == TapOrHold::TAP);
+  assert(!b.update(true, 5000) && !b.update(true, 5900) && b.update(true, 6000) == TapOrHold::HOLD);
+  assert(!b.update(true, 9000) && !b.update(false, 9100));
   // Bad input is refused and changes nothing
   Settings before = s;
   for (auto& f : {with("ssid", ""), with("pass", "short"), with("key", "a\"){x}"), with("account", "A 1"),

@@ -11,7 +11,8 @@ int text(const String& s, int x, int y, int font, uint16_t colour, bool right = 
 void status(const String& s);
 
 void loadSettings();
-void saveAccount(const std::string& account);
+void saveHome(const std::string& account, const std::string& home);
+size_t pickHome(const std::vector<std::string>& labels);  // waits for a choice on the screen
 bool settingsUntested();            // saved, but never yet joined Wi-Fi
 void markSettingsTested();
 [[noreturn]] void runSetup(const std::string& error, bool canTimeOut);

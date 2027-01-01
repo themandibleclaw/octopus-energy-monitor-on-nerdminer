@@ -15,6 +15,7 @@ void loadSettings() {
   if (!p.begin("monitor", true)) return;  // nothing saved yet
   auto str = [&](const char* k) { return std::string(p.getString(k, "").c_str()); };
   cfg.ssid = str("ssid"); cfg.pass = str("pass"); cfg.key = str("key"); cfg.account = str("account");
+  cfg.home = str("home");
   cfg.billDay = p.getInt("billDay", cfg.billDay);
   cfg.gasM3 = p.getBool("gasM3", cfg.gasM3);
   cfg.directDebit = p.getBool("directDebit", cfg.directDebit);
@@ -30,6 +31,7 @@ static void saveSettings() {
   p.begin("monitor", false);
   p.putString("ssid", cfg.ssid.c_str()); p.putString("pass", cfg.pass.c_str());
   p.putString("key", cfg.key.c_str()); p.putString("account", cfg.account.c_str());
+  p.putString("home", cfg.home.c_str());
   p.putInt("billDay", cfg.billDay); p.putBool("gasM3", cfg.gasM3);
   p.putBool("directDebit", cfg.directDebit);
   p.putDouble("calorific", cfg.calorific);
@@ -39,9 +41,12 @@ static void saveSettings() {
   p.end();
 }
 
-void saveAccount(const std::string& account) {
-  cfg.account = account;
-  Preferences p; p.begin("monitor", false); p.putString("account", account.c_str()); p.end();
+void saveHome(const std::string& account, const std::string& home) {
+  if (account == cfg.account && home == cfg.home) return;
+  cfg.account = account; cfg.home = home;
+  Preferences p; p.begin("monitor", false);
+  p.putString("account", account.c_str()); p.putString("home", home.c_str());
+  p.end();
 }
 
 bool settingsUntested() {
@@ -148,6 +153,36 @@ void runSetup(const std::string& error, bool canTimeOut) {
     if (canTimeOut && !WiFi.softAPgetStationNum() && millis() - lastUsed > SETUP_TIMEOUT_MS) ESP.restart();
     delay(2);
   }
+}
+
+static void drawHomes(const std::vector<std::string>& labels, size_t at) {
+  const size_t rows = 8, first = at / rows * rows;
+  tft.fillScreen(TFT_BLACK);
+  text("Choose your home", 4, 2, 4, TFT_WHITE);
+  for (size_t i = first; i < labels.size() && i < first + rows; i++) {
+    int y = 36 + (i - first) * 22;
+    if (i == at) text(">", 4, y, 2, TFT_YELLOW);
+    text(labels[i].c_str(), 18, y, 2, i == at ? TFT_YELLOW : TFT_WHITE);
+  }
+  char b[16]; snprintf(b, sizeof b, "%u of %u", (unsigned)at + 1, (unsigned)labels.size());
+  status("BOOT button: tap for next, hold to choose");
+  text(b, 316, 8, 2, 0x8410, true);
+}
+
+size_t pickHome(const std::vector<std::string>& labels) {
+  size_t at = 0;
+  TapOrHold button;
+  drawHomes(labels, at);
+  for (;; delay(10)) {
+    auto action = button.update(digitalRead(BOOT_BUTTON) == LOW, millis());
+    if (action == TapOrHold::TAP) drawHomes(labels, at = (at + 1) % labels.size());
+    if (action == TapOrHold::HOLD) break;
+  }
+  tft.fillScreen(TFT_BLACK);
+  text(labels[at].c_str(), 4, 100, 2, TFT_WHITE);
+  status("Saved. Let go of the button");
+  while (digitalRead(BOOT_BUTTON) == LOW) delay(20);  // or holding on would open setup
+  return at;
 }
 
 void checkSetupButton() {

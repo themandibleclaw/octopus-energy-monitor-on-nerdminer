@@ -67,12 +67,35 @@ inline const Agreement* agreementAt(const Fuel& f, time_t t) {
   return nullptr;
 }
 
-inline void parseAccount(JsonDocument& doc, Fuel& elec, Fuel& gas) {
-  elec = Fuel(); gas = Fuel();
-  for (JsonObject prop : doc["properties"].as<JsonArray>()) {
-    if (!prop["moved_out_at"].isNull()) continue;
-    auto load = [](JsonObject mp, const char* id, Fuel& f) {
-      if (f.point.size() || mp["agreements"].size() == 0) return;
+// One choice for the screen: a property, or one meter of several at a property
+struct Home {
+  std::string account, label;
+  Fuel elec, gas;
+  std::string id() const { return elec.point + "/" + gas.point; }
+};
+
+// The screen fonts are ASCII, and '#' is drawn as a pound sign
+inline std::string plainText(const std::string& s, size_t most) {
+  std::string out;
+  for (unsigned char c : s) {
+    if (c == '#') out += "No ";
+    else if (c >= 32 && c < 127) out += (char)c;
+    else if (c >= 0xC0) out += '?';  // first byte of an accented letter
+  }
+  return out.size() > most ? out.substr(0, most - 2) + ".." : out;
+}
+
+inline std::string lastDigits(const std::string& s) {
+  return s.size() > 4 ? s.substr(s.size() - 4) : s;
+}
+
+// Adds every home on an account, leaving out old addresses and solar export meters
+inline void parseHomes(JsonDocument& doc, const std::string& account, time_t now, std::vector<Home>& homes) {
+  auto points = [&](JsonArray list, const char* id) {
+    std::vector<Fuel> current, old;
+    for (JsonObject mp : list) {
+      if (mp["is_export"] | false) continue;
+      Fuel f;
       f.point = mp[id] | "";
       for (JsonObject m : mp["meters"].as<JsonArray>()) f.serials.push_back(m["serial_number"] | "");
       for (JsonObject a : mp["agreements"].as<JsonArray>()) {
@@ -81,10 +104,28 @@ inline void parseAccount(JsonDocument& doc, Fuel& elec, Fuel& gas) {
         g.from = parseIso(a["valid_from"]); g.to = parseIso(a["valid_to"]);
         f.agreements.push_back(g);
       }
-    };
-    for (JsonObject mp : prop["electricity_meter_points"].as<JsonArray>())
-      if (!(mp["is_export"] | false)) load(mp, "mpan", elec);
-    for (JsonObject mp : prop["gas_meter_points"].as<JsonArray>()) load(mp, "mprn", gas);
+      if (f.point.empty() || f.agreements.empty()) continue;
+      (agreementAt(f, now) ? current : old).push_back(f);
+    }
+    if (current.empty() && old.size()) current.push_back(old[0]);
+    return current;
+  };
+  for (JsonObject prop : doc["properties"].as<JsonArray>()) {
+    time_t out = parseIso(prop["moved_out_at"]), in = parseIso(prop["moved_in_at"]);
+    if ((out && out <= now) || in > now) continue;
+    auto elec = points(prop["electricity_meter_points"], "mpan");
+    auto gas = points(prop["gas_meter_points"], "mprn");
+    size_t n = std::max(elec.size(), gas.size());
+    std::string address = plainText(prop["address_line_1"] | "", 28);
+    for (size_t i = 0; i < n; i++) {
+      Home h;
+      h.account = account;
+      if (elec.size()) h.elec = elec[std::min(i, elec.size() - 1)];
+      if (gas.size()) h.gas = gas[std::min(i, gas.size() - 1)];
+      h.label = address.size() ? address : "Home " + std::to_string(homes.size() + 1);
+      if (n > 1) h.label += ", meter " + lastDigits(elec.size() > 1 ? h.elec.point : h.gas.point);
+      homes.push_back(h);
+    }
   }
 }
 
