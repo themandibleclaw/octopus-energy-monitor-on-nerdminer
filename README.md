@@ -8,7 +8,11 @@ compared with the day's average.
 
 ![Mockup of the monitor's screen](docs/screen-mockup.png)
 
-*Mockup drawn with the firmware's own screen code, using made-up figures.*
+With solar or battery export, a green column shows what you sold:
+
+![Mockup of the screen for a home with solar export](docs/screen-solar.png)
+
+*Mockups drawn with the firmware's own screen code, using made-up figures.*
 
 ## Install
 1. Open the [installer page](https://themandibleclaw.github.io/octopus-energy-monitor-on-nerdminer/) in Chrome or Edge on a computer.
