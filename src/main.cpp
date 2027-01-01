@@ -3,8 +3,8 @@
 #include <TFT_eSPI.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include "app.h"
 #include "energy.h"
-#include "secrets.h"
 
 extern const uint8_t bundleStart[] asm("_binary_x509_crt_bundle_start");
 extern const uint8_t bundleEnd[] asm("_binary_x509_crt_bundle_end");
@@ -14,9 +14,6 @@ static const uint32_t REFRESH_MS = 30UL * 60 * 1000;
 static const uint32_t TODAY_MS = 10UL * 60 * 1000;
 static const uint32_t GAS_MS = 30UL * 60 * 1000;  // gas meters only report every 30 minutes
 static const size_t CHUNK_DAYS = 4;  // days per request: fewer calls, but still fits in RAM
-#ifndef LIVE_SECONDS
-#define LIVE_SECONDS 90
-#endif
 
 struct Day {
   time_t start = 0;
@@ -25,6 +22,7 @@ struct Day {
 };
 
 TFT_eSPI tft;
+Settings cfg;
 WiFiClientSecure tls;
 Fuel fuels[2];                       // 0 electricity, 1 gas
 std::vector<Day> days;
@@ -72,7 +70,7 @@ bool getJson(const String& path, bool auth, JsonDocument& doc, const char* what)
   http.useHTTP10(true);
   http.setTimeout(15000);
   http.begin(tls, String(API) + path);
-  if (auth) http.setAuthorization(OCTOPUS_API_KEY, "");
+  if (auth) http.setAuthorization(cfg.key.c_str(), "");
   return finish(http, http.GET(), doc, what);
 }
 
@@ -95,7 +93,7 @@ bool graphql(const String& query, JsonDocument& doc) {
   if (!token.length() || millis() - tokenAt > 50UL * 60 * 1000) {
     JsonDocument a;
     token = "";
-    if (post("mutation{obtainKrakenToken(input:{APIKey:\"" OCTOPUS_API_KEY "\"}){token}}", "", a))
+    if (post(String("mutation{obtainKrakenToken(input:{APIKey:\"") + cfg.key.c_str() + "\"}){token}}", "", a))
       token = a["data"]["obtainKrakenToken"]["token"] | "";
     tokenAt = millis();
   }
@@ -113,7 +111,7 @@ bool graphql(const String& query, JsonDocument& doc) {
 
 void fetchBalance() {
   JsonDocument d;
-  if (graphql("{account(accountNumber:\"" OCTOPUS_ACCOUNT "\"){balance}}", d)) {
+  if (graphql(String("{account(accountNumber:\"") + cfg.account.c_str() + "\"){balance}}", d)) {
     double v = number(d["data"]["account"]["balance"]);
     if (!isnan(v)) balance = v / 100.0;
   }
@@ -177,8 +175,8 @@ bool fetchDays(int f, size_t a, size_t b, const Agreement& ag) {
     size_t n = 0;
     for (auto& s : slots) {
       if (s.from < d.start || s.from >= end) continue;
-      double k = f ? gasKwh(s.used, GAS_IN_M3, GAS_CALORIFIC) : s.used;
-      double c = tariff.cost(k, s.from, ECO7_NIGHT_START, ECO7_NIGHT_END, smart);
+      double k = f ? gasKwh(s.used, cfg.gasM3, cfg.calorific) : s.used;
+      double c = tariff.cost(k, s.from, cfg.eco7Start, cfg.eco7End, smart);
       if (isnan(c)) { problem = "Tariff: missing rate"; return false; }
       kwh += k; pence += c; n++;
     }
@@ -192,6 +190,7 @@ bool fetchDays(int f, size_t a, size_t b, const Agreement& ag) {
 
 void fetchFuel(int f) {
   for (size_t i = 0; i < days.size();) {
+    checkSetupButton();
     const Agreement* ag = agreementAt(fuels[f], days[i].start);
     if (!ag) days[i].done[f] = true;
     if (days[i].done[f]) { i++; continue; }
@@ -208,7 +207,7 @@ void fetchFuel(int f) {
 void fetchPlanned(std::vector<Dispatch>& out) {
   if (!chargersChecked) {
     JsonDocument d;
-    if (!graphql("{devices(accountNumber:\"" OCTOPUS_ACCOUNT "\"){id __typename}}", d)) return;
+    if (!graphql(String("{devices(accountNumber:\"") + cfg.account.c_str() + "\"){id __typename}}", d)) return;
     for (JsonObject x : d["data"]["devices"].as<JsonArray>()) {
       std::string type = x["__typename"] | "";
       if (type == "SmartFlexVehicle" || type == "SmartFlexChargePoint") chargers.push_back(x["id"] | "");
@@ -227,7 +226,7 @@ void fetchSmart() {
   const Agreement* ag = agreementAt(fuels[0], time(nullptr));
   if (!ag || !isIntelligentGo(*ag)) return;
   JsonDocument d;
-  if (!graphql("{completedDispatches(accountNumber:\"" OCTOPUS_ACCOUNT "\")"
+  if (!graphql(String("{completedDispatches(accountNumber:\"") + cfg.account.c_str() + "\")"
                "{start end delta meta{source}}}", d)) {
     smartFailed = true;
     problem = "No car charging data: cost may be high";
@@ -248,7 +247,7 @@ void fetchSmart() {
 
 void findMini() {
   JsonDocument d;
-  if (!graphql("{account(accountNumber:\"" OCTOPUS_ACCOUNT "\"){"
+  if (!graphql(String("{account(accountNumber:\"") + cfg.account.c_str() + "\"){"
                "electricityAgreements(active:true){meterPoint{mpan meters(includeInactive:false)"
                "{smartImportElectricityMeter{deviceId}}}}"
                "gasAgreements(active:true){meterPoint{mprn meters(includeInactive:false)"
@@ -286,7 +285,7 @@ void fetchToday(int f) {
   for (auto& s : parseTelemetry(d)) {
     if (s.from < start) continue;
     kwh += s.used; n++;
-    pence += todayTariff[f].cost(s.used, s.from, ECO7_NIGHT_START, ECO7_NIGHT_END, smart);
+    pence += todayTariff[f].cost(s.used, s.from, cfg.eco7Start, cfg.eco7End, smart);
   }
   if (!n) return;                    // nothing reported yet: don't claim zero
   todayKwh[f] = kwh; todayPence[f] = pence;  // pence is NAN if a rate is missing
@@ -306,7 +305,7 @@ void fetchLive() {
 
 // Draws text where '#' stands for a pound sign, which the built-in fonts lack.
 // Fonts 2 and 4 only. Returns the width.
-int text(const String& s, int x, int y, int font, uint16_t colour, bool right = false) {
+int text(const String& s, int x, int y, int font, uint16_t colour, bool right) {
   static const uint8_t POUND[10] = {0x0E, 0x11, 0x10, 0x10, 0x3C, 0x10, 0x10, 0x10, 0x20, 0x3F};
   const int scale = font == 4 ? 2 : 1, poundW = font == 4 ? 15 : 8;
   int at = s.indexOf('#');
@@ -335,7 +334,7 @@ String dayName(time_t t) {
 
 double electricityPrice(time_t t) {
   SmartSlots slots; slots.cheap = cheapNow;
-  return todayTariff[0].cost(1, t, ECO7_NIGHT_START, ECO7_NIGHT_END, slots);
+  return todayTariff[0].cost(1, t, cfg.eco7Start, cfg.eco7End, slots);
 }
 
 // Top of the screen: power and price now, then today's totals
@@ -451,16 +450,32 @@ void refresh() {
   problem = "";
   if (fuels[0].point.empty() && fuels[1].point.empty()) {
     status("Finding your meters...");
+    if (cfg.account.empty()) {
+      JsonDocument d;
+      std::string found;
+      if (graphql("{viewer{accounts{number}}}", d))
+        found = d["data"]["viewer"]["accounts"][0]["number"] | "";
+      if (!isToken(found)) {
+        problem = "Login failed. Hold BOOT to check your key";
+        status(problem);
+        return;
+      }
+      saveAccount(found);
+    }
     JsonDocument doc;
-    if (!getJson("/v1/accounts/" OCTOPUS_ACCOUNT "/", true, doc, "Account")) { status(problem); return; }
+    if (!getJson(String("/v1/accounts/") + cfg.account.c_str() + "/", true, doc, "Account")) {
+      if (problem.endsWith("check API key")) problem = "Login failed. Hold BOOT to check your key";
+      status(problem);
+      return;
+    }
     parseAccount(doc, fuels[0], fuels[1]);
     if (fuels[0].point.empty() && fuels[1].point.empty()) { status("No meters on account"); return; }
   }
   time_t now = time(nullptr);
   struct tm t; localtime_r(&now, &t);
   int y = t.tm_year + 1900, m = t.tm_mon + 1;
-  if (t.tm_mday < BILL_DAY) m--;
-  time_t pStart = localMidnight(y, m, BILL_DAY), pEnd = localMidnight(y, m + 1, BILL_DAY);
+  if (t.tm_mday < cfg.billDay) m--;
+  time_t pStart = localMidnight(y, m, cfg.billDay), pEnd = localMidnight(y, m + 1, cfg.billDay);
 
   // Complete days from the bill start, or 14 days back if that is earlier
   std::vector<Day> next;
@@ -484,26 +499,38 @@ void setup() {
   Serial.begin(115200);
   tft.init(); tft.setRotation(1); tft.fillScreen(TFT_BLACK);
   pinMode(TFT_BL, OUTPUT); digitalWrite(TFT_BL, HIGH);
+  pinMode(0, INPUT_PULLUP);          // BOOT button
+  loadSettings();
+  if (!cfg.complete()) runSetup("", false);
   status("Joining Wi-Fi...");
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
   for (int i = 0; WiFi.status() != WL_CONNECTED; i++) {
     delay(500);
-    if (i == 60) { status("No Wi-Fi: check secrets.h"); delay(10000); ESP.restart(); }
+    checkSetupButton();
+    if (i < 60 || i % 60) continue;
+    // New settings that never worked go back to setup. Old ones keep trying,
+    // because the router may just be restarting.
+    if (settingsUntested()) runSetup("Couldn't join Wi-Fi. Check the password", false);
+    status("No Wi-Fi, retrying. Hold BOOT for setup");
+    WiFi.disconnect();
+    WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
   }
+  markSettingsTested();
   tls.setCACertBundle(bundleStart, bundleEnd - bundleStart);
   configTzTime("GMT0BST,M3.5.0/1,M10.5.0", "pool.ntp.org", "time.google.com");
   status("Setting clock...");
-  while (time(nullptr) < 1700000000) delay(200);
+  while (time(nullptr) < 1700000000) { checkSetupButton(); delay(200); }
 }
 
 void loop() {
+  checkSetupButton();
   static uint32_t last = 0, lastToday = 0, lastGas = 0, lastLive = 0;
   static bool ran = false, started = false;
   uint32_t wait = problem.length() ? 5UL * 60 * 1000 : REFRESH_MS;
   if (!ran || millis() - last > wait) { refresh(); last = millis(); ran = true; }
-  bool redraw = !started || millis() - lastLive > LIVE_SECONDS * 1000UL;
+  bool redraw = !started || millis() - lastLive > cfg.liveSeconds * 1000UL;
   auto due = [&](int f, uint32_t& at, uint32_t every) {
     if (device[f].empty() || (started && millis() - at <= every)) return false;
     at = millis();

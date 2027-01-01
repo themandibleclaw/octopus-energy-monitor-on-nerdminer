@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Install the energy monitor</title>
+<script type="module" src="esp-web-tools/install-button.js"></script>
+<style>
+  :root { color-scheme: light dark; --line: #8886; }
+  body { font: 17px/1.55 system-ui, sans-serif; max-width: 42rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .5rem; }
+  h2 { font-size: 1.25rem; margin: 2.25rem 0 .5rem; }
+  img { width: 100%; height: auto; border-radius: .5rem; image-rendering: pixelated; margin: 1rem 0 .25rem; }
+  fieldset { border: 1px solid var(--line); border-radius: .6rem; padding: .75rem 1rem; margin: 1rem 0; }
+  fieldset label { display: block; padding: .35rem 0; }
+  button { font: inherit; font-weight: 600; padding: .8rem 1.4rem; border: 0; border-radius: .6rem; background: #0b57d0; color: #fff; cursor: pointer; }
+  button:focus-visible { outline: 3px solid #f5a623; outline-offset: 2px; }
+  .note { border-left: 4px solid #f5a623; padding: .25rem 0 .25rem 1rem; }
+  small { opacity: .75; }
+  li { margin: .4rem 0; }
+</style>
+<h1>Energy monitor for Octopus customers</h1>
+<p>Turn a 2.8" ESP32 display into a live electricity and gas monitor. Install it from this page, then finish on your phone.</p>
+<img src="screen-mockup.png" width="1280" height="960" alt="The monitor's screen, showing power now, the current price, today's costs and a 14-day chart">
+<small>Made-up figures.</small>
+
+<h2>Before you start</h2>
+<ul>
+  <li>An <b>ESP32-2432S028R</b> board, also sold as the Cheap Yellow Display or inside some NerdMiners.</li>
+  <li>A USB <b>data</b> cable, and Chrome or Edge on a computer. Phones, Safari and Firefox may not work for this step.</li>
+  <li>Your Octopus API key, from your online account under API access.</li>
+  <li>For live readings, an Octopus Home Mini.</li>
+</ul>
+<p class="note">Installing replaces what is on the board, including any miner software.</p>
+
+<h2>1. Install</h2>
+<fieldset>
+  <legend>Which USB ports does your board have?</legend>
+  <label><input type="radio" name="board" value="cyd" checked> One (micro-USB)</label>
+  <label><input type="radio" name="board" value="cyd2usb"> Two (micro-USB and USB-C)</label>
+</fieldset>
+<esp-web-install-button manifest="manifest-cyd.json">
+  <button slot="activate">Connect and install</button>
+  <p slot="unsupported" class="note">This browser can't install over USB. Open this page in Chrome or Edge on a computer.</p>
+  <p slot="not-allowed" class="note">Installing only works when this page is opened over https.</p>
+</esp-web-install-button>
+<p>Choose the port named CH340, USB Serial or similar. If it can't connect, hold the board's BOOT button while it tries.</p>
+
+<h2>2. Set up from your phone</h2>
+<ol>
+  <li>Copy your Octopus API key on your phone.</li>
+  <li>Scan the code on the monitor's screen to join its Wi-Fi.</li>
+  <li>Fill in the page that opens, then save. If none opens, go to <b>http://192.168.4.1</b>.</li>
+</ol>
+
+<h2>If something is wrong</h2>
+<ul>
+  <li><b>Wrong or inverted colours:</b> install again with the other board option. You can keep your settings by not choosing to erase.</li>
+  <li><b>No port appears:</b> try another cable, as many only charge. You may need the CH340 driver.</li>
+  <li><b>Changing settings later:</b> hold the BOOT button for 3 seconds.</li>
+</ul>
+<p><small>Version __VERSION__. An independent hobby project, not made or endorsed by Octopus Energy. Your key goes straight from your phone to the monitor and is never sent to this site.
+It is stored unencrypted on the board, so erase the settings before giving it away.
+<a href="https://github.com/themandibleclaw/octopus-energy-monitor-on-nerdminer">Source code</a></small></p>
+<script>
+  const installer = document.querySelector('esp-web-install-button');
+  const choose = () => {
+    installer.manifest = `manifest-${document.querySelector('[name=board]:checked').value}.json`;
+  };
+  document.querySelectorAll('[name=board]').forEach(r => r.addEventListener('change', choose));
+  choose();
+</script>
+</html>

@@ -1,0 +1,41 @@
+name: Installer
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.13"}
+      - uses: actions/setup-node@v7
+        with: {node-version: "22"}
+      - run: pip install platformio==6.2.0
+      - name: Test
+        run: |
+          git clone -q --depth 1 -b v7.2.1 https://github.com/bblanchon/ArduinoJson.git /tmp/json
+          for t in energy settings; do
+            g++ -std=c++17 -Wall -Iinclude -I/tmp/json/src test/test_$t.cpp -o /tmp/$t
+            /tmp/$t
+          done
+      - name: Build
+        run: scripts/build_site.sh
+      - uses: actions/upload-pages-artifact@v5
+        with: {path: site}
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {pages: write, id-token: write}
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency: pages
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
