@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <string>
@@ -116,4 +117,44 @@ inline double gasKwh(double v, bool m3, double cv) { return m3 ? v * 1.02264 * c
 inline bool inWindow(time_t t, int startMin, int endMin) {
   int m = (t % 86400) / 60;
   return startMin <= endMin ? (m >= startMin && m < endMin) : (m >= startMin || m < endMin);
+}
+
+struct Tariff {
+  std::vector<Rate> standing, unit, night;
+  bool eco7 = false;
+  double priceAt(time_t t, int nightStart, int nightEnd) const {
+    return rateAt(eco7 && inWindow(t, nightStart, nightEnd) ? night : unit, t);
+  }
+};
+
+// GraphQL decimals may arrive as strings or numbers
+inline double number(JsonVariantConst v) {
+  if (v.is<const char*>()) return atof(v.as<const char*>());
+  return v.is<double>() ? v.as<double>() : NAN;
+}
+
+// Device ID of the Home Mini's electricity meter, or "" if there is none
+inline std::string findDevice(JsonDocument& doc, const std::string& mpan) {
+  for (JsonObject a : doc["data"]["account"]["electricityAgreements"].as<JsonArray>()) {
+    JsonObject mp = a["meterPoint"];
+    if (mpan != (mp["mpan"] | "")) continue;
+    for (JsonObject m : mp["meters"].as<JsonArray>())
+      for (JsonObject d : m["smartDevices"].as<JsonArray>()) {
+        std::string id = d["deviceId"] | "";
+        if (id.size()) return id;
+      }
+  }
+  return "";
+}
+
+// Half-hourly telemetry (Wh) to kWh slots
+inline std::vector<Slot> parseTelemetry(JsonDocument& doc) {
+  std::vector<Slot> out;
+  for (JsonObject r : doc["data"]["smartMeterTelemetry"].as<JsonArray>()) {
+    double wh = number(r["consumptionDelta"]);
+    if (isnan(wh)) continue;
+    Slot s; s.from = parseIso(r["readAt"]); s.used = wh / 1000;
+    out.push_back(s);
+  }
+  return out;
 }

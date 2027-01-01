@@ -10,3 +10,4 @@
 #define GAS_CALORIFIC   39.5    // MJ/m3, printed on your gas bill
 #define ECO7_NIGHT_START 30     // Economy 7 only: minutes after midnight UTC
 #define ECO7_NIGHT_END   450
+#define LIVE_SECONDS    90      // Home Mini polling. Octopus allows ~100 calls an hour, shared with the app

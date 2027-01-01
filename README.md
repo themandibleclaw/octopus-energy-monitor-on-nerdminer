@@ -16,7 +16,9 @@ Shows the last complete day, the bill so far, a forecast, account balance and a 
 5. Colours inverted or wrong? Use `-e cyd2usb` instead.
 
 ## Limits
-- Octopus publishes half-hourly readings about a day late, so this is not live.
+- Octopus publishes half-hourly readings about a day late, so the bill and chart lag by a day.
+- With an Octopus Home Mini, electricity use now and today's cost (without standing charge) also show. Gas is not live.
+- Octopus reportedly allows about 100 calls an hour, shared with its app. Raise `LIVE_SECONDS` if live data drops out.
 - The bill is an estimate: the gas calorific value varies, and credits or discounts are not included.
 - Economy 7 night hours must be set in `secrets.h`; other multi-rate tariffs are not supported.
 - The API key is stored unencrypted on the device. Regenerate it if you give the device away.

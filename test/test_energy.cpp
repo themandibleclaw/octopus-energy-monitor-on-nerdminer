@@ -36,5 +36,15 @@ int main() {
   deserializeJson(d, R"({"results":[{"consumption":0.25,"interval_start":"2026-07-01T00:30:00+01:00","interval_end":"x"}]})");
   auto s = parseSlots(d);
   assert(s.size() == 1 && s[0].used == 0.25 && isoUtc(s[0].from) == "2026-06-30T23:30:00Z");
+  deserializeJson(d, R"({"data":{"account":{"electricityAgreements":[
+    {"meterPoint":{"mpan":"exp","meters":[{"smartDevices":[{"deviceId":"no"}]}]}},
+    {"meterPoint":{"mpan":"123","meters":[{"smartDevices":[]},{"smartDevices":[{"deviceId":"00-AB"}]}]}}]}}})");
+  assert(findDevice(d, "123") == "00-AB" && findDevice(d, "zzz") == "");
+  deserializeJson(d, R"({"data":{"smartMeterTelemetry":[{"readAt":"2026-07-01T00:00:00+00:00","consumptionDelta":"250.0000"},
+    {"readAt":"2026-07-01T00:30:00+00:00","consumptionDelta":500},{"readAt":"2026-07-01T01:00:00+00:00","consumptionDelta":null}]}})");
+  s = parseTelemetry(d);
+  assert(s.size() == 2 && s[0].used == 0.25 && s[1].used == 0.5);
+  Tariff tf; tf.eco7 = true; tf.unit = {{0, 0, 30}}; tf.night = {{0, 0, 10}};
+  assert(tf.priceAt(3600, 30, 450) == 10 && tf.priceAt(43200, 30, 450) == 30);
   std::cout << "all passed\n";
 }
