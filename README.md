@@ -6,6 +6,10 @@ Shows power and price now, today's electricity and gas, the last complete day, t
 a forecast, account balance and a 14-day chart. The price is green when cheap and red when dear
 compared with the day's average.
 
+![Mockup of the monitor's screen](docs/screen-mockup.png)
+
+*Mockup drawn with the firmware's own screen code, using made-up figures.*
+
 ## Set up
 0. After cloning, turn on the commit hook that blocks `secrets.h` and `.bin` files (once per clone):
    `git config core.hooksPath .githooks`
