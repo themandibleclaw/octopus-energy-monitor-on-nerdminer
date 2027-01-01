@@ -11,6 +11,7 @@ struct Settings {
   std::string ssid, pass, key, account;
   int billDay = 1;            // day of month the bill period starts
   bool gasM3 = true;          // true: SMETS2 (API gives m3), false: SMETS1 (kWh)
+  bool directDebit = true;    // others can pay a higher price
   double calorific = 39.5;    // MJ/m3, printed on the gas bill
   int eco7Start = 30, eco7End = 450;  // Economy 7 only: minutes after midnight UTC
   int liveSeconds = 90;       // Home Mini polling
@@ -83,6 +84,7 @@ inline std::string applyForm(Settings& s, const std::function<std::string(const 
   n.billDay = atoi(field("bill_day").c_str());
   if (n.billDay < 1 || n.billDay > 28) return "Bill start day must be from 1 to 28.";
   n.gasM3 = field("gas") != "kwh";
+  n.directDebit = field("pay") != "other";
   n.calorific = atof(field("calorific").c_str());
   if (!(n.calorific >= 30 && n.calorific <= 50)) return "Calorific value is usually between 37 and 43.";
   n.liveSeconds = atoi(field("live").c_str());
@@ -127,8 +129,10 @@ inline std::string setupPage(const Settings& s, const std::vector<NearbyWifi>& n
   h += "><small>From your Octopus online account, under API access. Copy it before joining this Wi-Fi.</small>"
        "<label for=bill_day>Bill starts on day</label><input id=bill_day name=bill_day type=number min=1 max=28 value=" +
        std::to_string(s.billDay) + "><small>Day of the month, from your last bill.</small>"
+       "<label for=pay>How you pay</label><select id=pay name=pay><option value=dd" + (s.directDebit ? " selected" : "") +
+       ">Direct Debit</option><option value=other" + (s.directDebit ? "" : " selected") + ">Another way</option></select>"
        "<label for=gas>Gas meter</label><select id=gas name=gas><option value=m3" + (s.gasM3 ? " selected" : "") +
-       ">SMETS2, or not sure</option><option value=kwh" + (s.gasM3 ? "" : " selected") + ">SMETS1</option></select>"
+       ">SMETS2, not sure, or no gas</option><option value=kwh" + (s.gasM3 ? "" : " selected") + ">SMETS1</option></select>"
        "<details><summary>More options</summary>"
        "<label for=ssid_other>Hidden Wi-Fi name</label><input id=ssid_other name=ssid_other maxlength=32 autocapitalize=off>"
        "<label for=account>Octopus account number</label><input id=account name=account autocapitalize=characters value=\"" +

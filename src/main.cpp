@@ -131,7 +131,7 @@ bool fetchTariff(int f, const Agreement& ag, time_t from, time_t to, Tariff& out
   auto rates = [&](const char* name, std::vector<Rate>& r) {
     JsonDocument doc;
     if (!getJson(base + name + "/" + range(from, to), false, doc, "Tariff")) return false;
-    r = parseRates(doc);
+    r = parseRates(doc, cfg.directDebit);
     return true;
   };
   out = Tariff();
@@ -326,6 +326,14 @@ int text(const String& s, int x, int y, int font, uint16_t colour, bool right) {
   return w;
 }
 
+// False for a fuel this home doesn't have, or stopped having before the days shown
+bool hasFuel(int f) {
+  if (fuels[f].point.empty()) return false;
+  if (agreementAt(fuels[f], time(nullptr))) return true;
+  for (auto& d : days) if (d.kwh[f] > 0) return true;
+  return false;
+}
+
 String dayName(time_t t) {
   struct tm l; localtime_r(&t, &l);
   char b[12]; strftime(b, sizeof b, "%a %d", &l);
@@ -367,8 +375,10 @@ void drawLive() {
       text(b, 316, 19, 4, level < 0 ? TFT_GREEN : level > 0 ? TFT_RED : TFT_WHITE, true);
     }
   }
+  const bool both = hasFuel(0) && hasFuel(1);
   for (int f = 0; f < 2; f++) {
-    int x = f ? 164 : 4;
+    if (!hasFuel(f)) continue;
+    int x = both && f ? 164 : 4;
     bool live = device[f].size();
     // Without a Home Mini there is no data for today, so show the latest full day
     double kwh = live ? todayKwh[f] : latest.start ? latest.kwh[f] : NAN;
@@ -379,6 +389,13 @@ void drawLive() {
     if (isnan(pence)) w = text("--", x, 67, 4, TFT_WHITE);
     else { snprintf(b, sizeof b, "#%.2f", pence / 100); w = text(b, x, 67, 4, TFT_WHITE); }
     if (!isnan(kwh)) { snprintf(b, sizeof b, "%.1f kWh", kwh); text(b, x + w + 6, 71, 2, TFT_WHITE); }
+    if (!both && live && latest.start) {  // one fuel: use the space for the latest full day
+      text(dayName(latest.start), 164, 48, 2, COL[f]);
+      snprintf(b, sizeof b, "#%.2f", (latest.pence[f] + latest.standing[f]) / 100);
+      w = text(b, 164, 67, 4, TFT_WHITE);
+      snprintf(b, sizeof b, "%.1f kWh", latest.kwh[f]);
+      text(b, 164 + w + 6, 71, 2, TFT_WHITE);
+    }
   }
 }
 
@@ -403,7 +420,8 @@ void draw(time_t periodStart, time_t periodEnd) {
   int length = lround((periodEnd - periodStart) / 86400.0);
   drawLive();
 
-  for (int f = 0; f < 2; f++) {
+  const bool both = hasFuel(0) && hasFuel(1);
+  for (int f = 0; f < 2 && both; f++) {
     int x = f ? 164 : 4;
     if (latest.start) {
       snprintf(b, sizeof b, " #%.2f, %.0f kWh", (latest.pence[f] + latest.standing[f]) / 100, latest.kwh[f]);
@@ -413,14 +431,15 @@ void draw(time_t periodStart, time_t periodEnd) {
     text(b, x, 111, 2, DIM);
   }
   snprintf(b, sizeof b, "Bill so far #%.2f", total / 100);
-  text(b, 4, 130, 2, TFT_WHITE);
+  const int totalsY = both ? 130 : 98;
+  text(b, 4, totalsY, 2, TFT_WHITE);
   if (counted) {
     snprintf(b, sizeof b, "Forecast #%.2f", dayTotal / counted * length / 100);
-    text(b, 316, 130, 2, TFT_WHITE, true);
+    text(b, 316, totalsY, 2, TFT_WHITE, true);
   }
 
   // Last 14 days, stacked: electricity below, gas on top
-  const int base = 210, height = 60, n = 14, w = 22;
+  const int base = 210, height = both ? 60 : 90, n = 14, w = 22;
   size_t first = days.size() > n ? days.size() - n : 0;
   double peak = 1;
   for (size_t i = first; i < days.size(); i++)

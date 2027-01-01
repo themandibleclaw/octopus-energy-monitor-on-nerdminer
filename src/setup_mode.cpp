@@ -17,6 +17,7 @@ void loadSettings() {
   cfg.ssid = str("ssid"); cfg.pass = str("pass"); cfg.key = str("key"); cfg.account = str("account");
   cfg.billDay = p.getInt("billDay", cfg.billDay);
   cfg.gasM3 = p.getBool("gasM3", cfg.gasM3);
+  cfg.directDebit = p.getBool("directDebit", cfg.directDebit);
   cfg.calorific = p.getDouble("calorific", cfg.calorific);
   cfg.eco7Start = p.getInt("eco7Start", cfg.eco7Start);
   cfg.eco7End = p.getInt("eco7End", cfg.eco7End);
@@ -30,6 +31,7 @@ static void saveSettings() {
   p.putString("ssid", cfg.ssid.c_str()); p.putString("pass", cfg.pass.c_str());
   p.putString("key", cfg.key.c_str()); p.putString("account", cfg.account.c_str());
   p.putInt("billDay", cfg.billDay); p.putBool("gasM3", cfg.gasM3);
+  p.putBool("directDebit", cfg.directDebit);
   p.putDouble("calorific", cfg.calorific);
   p.putInt("eco7Start", cfg.eco7Start); p.putInt("eco7End", cfg.eco7End);
   p.putInt("live", cfg.liveSeconds);

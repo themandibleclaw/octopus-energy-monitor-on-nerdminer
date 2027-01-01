@@ -88,17 +88,18 @@ inline void parseAccount(JsonDocument& doc, Fuel& elec, Fuel& gas) {
   }
 }
 
-inline std::vector<Rate> parseRates(JsonDocument& doc) {
-  std::vector<Rate> out;
+// Some tariffs list two prices, for Direct Debit and for everyone else. Others list
+// one price with no payment method, which applies to both.
+inline std::vector<Rate> parseRates(JsonDocument& doc, bool directDebit) {
+  const char* other = directDebit ? "NON_DIRECT_DEBIT" : "DIRECT_DEBIT";
+  std::vector<Rate> out, rest;
   for (JsonObject r : doc["results"].as<JsonArray>()) {
-    // Some tariffs list a second, dearer rate for people not on direct debit
-    if (!strcmp(r["payment_method"] | "", "NON_DIRECT_DEBIT")) continue;
     Rate x;
     x.from = parseIso(r["valid_from"]); x.to = parseIso(r["valid_to"]);
     x.p = r["value_inc_vat"] | 0.0;
-    out.push_back(x);
+    (strcmp(r["payment_method"] | "", other) ? out : rest).push_back(x);
   }
-  return out;
+  return out.empty() ? rest : out;
 }
 
 inline std::vector<Slot> parseSlots(JsonDocument& doc) {

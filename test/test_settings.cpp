@@ -32,6 +32,8 @@ int main(int argc, char**) {
   assert(apply(empty, with("key", "")) != "");
   assert(apply(s, with("ssid_other", "Hidden")) == "" && s.ssid == "Hidden");
   assert(apply(s, with("gas", "kwh")) == "" && !s.gasM3);
+  assert(s.directDebit && apply(s, with("pay", "other")) == "" && !s.directDebit);
+  assert(setupPage(s, {}, "").find("value=other selected") != std::string::npos);
   // Network names are other people's text, and secrets must not appear in the page
   s.pass = "SECRETPASS"; s.key = "SECRETKEY";
   std::string html = setupPage(s, {{"<script>alert(1)</script>", -40}, {"Bob's \"net\"", -50}}, "<b>");

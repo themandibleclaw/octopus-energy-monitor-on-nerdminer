@@ -31,7 +31,13 @@ int main() {
   assert(!agreementAt(e, 1));
   deserializeJson(d, R"({"results":[{"value_inc_vat":30,"valid_from":"2026-01-01T00:00:00Z","valid_to":null,"payment_method":"NON_DIRECT_DEBIT"},
    {"value_inc_vat":25.5,"valid_from":"2026-01-01T00:00:00Z","valid_to":null,"payment_method":"DIRECT_DEBIT"}]})");
-  auto r = parseRates(d);
+  assert(rateAt(parseRates(d, false), parseIso("2026-05-01T00:00:00Z")) == 30);
+  JsonDocument single;
+  deserializeJson(single, R"({"results":[{"value_inc_vat":20,"valid_from":"2026-01-01T00:00:00Z","valid_to":null,"payment_method":null}]})");
+  assert(parseRates(single, true).size() == 1 && parseRates(single, false).size() == 1);
+  deserializeJson(single, R"({"results":[{"value_inc_vat":20,"valid_from":"2026-01-01T00:00:00Z","valid_to":null,"payment_method":"DIRECT_DEBIT"}]})");
+  assert(parseRates(single, false).size() == 1);  // only one price published: use it
+  auto r = parseRates(d, true);
   assert(r.size() == 1 && rateAt(r, parseIso("2026-05-01T00:00:00Z")) == 25.5 && std::isnan(rateAt(r, 1)));
   deserializeJson(d, R"({"results":[{"consumption":0.25,"interval_start":"2026-07-01T00:30:00+01:00","interval_end":"x"}]})");
   auto s = parseSlots(d);
