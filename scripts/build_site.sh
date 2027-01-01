@@ -9,7 +9,7 @@ VERSION=${VERSION:-$(git log -1 --format=%cd-%h --date=format:%Y.%m.%d)}
 "$PIO" run -e cyd -e cyd2usb
 
 rm -rf site && mkdir site
-cp docs/screen-mockup.png site/
+cp docs/screen-mockup.png docs/screen-solar.png site/
 sed "s/__VERSION__/$VERSION/" web/index.html > site/index.html
 
 npm pack --silent --pack-destination site esp-web-tools@10.5.2 >/dev/null
