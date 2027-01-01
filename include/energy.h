@@ -70,7 +70,7 @@ inline const Agreement* agreementAt(const Fuel& f, time_t t) {
 // One choice for the screen: a property, or one meter of several at a property
 struct Home {
   std::string account, label;
-  Fuel elec, gas;
+  Fuel elec, gas, sold;              // sold: solar or battery export
   std::string id() const { return elec.point + "/" + gas.point; }
 };
 
@@ -89,12 +89,17 @@ inline std::string lastDigits(const std::string& s) {
   return s.size() > 4 ? s.substr(s.size() - 4) : s;
 }
 
-// Adds every home on an account, leaving out old addresses and solar export meters
+inline bool sharesMeter(const Fuel& a, const Fuel& b) {
+  for (auto& x : a.serials) for (auto& y : b.serials) if (x.size() && x == y) return true;
+  return false;
+}
+
+// Adds every home on an account, leaving out old addresses
 inline void parseHomes(JsonDocument& doc, const std::string& account, time_t now, std::vector<Home>& homes) {
-  auto points = [&](JsonArray list, const char* id) {
+  auto points = [&](JsonArray list, const char* id, bool sold) {
     std::vector<Fuel> current, old;
     for (JsonObject mp : list) {
-      if (mp["is_export"] | false) continue;
+      if ((mp["is_export"] | false) != sold) continue;
       Fuel f;
       f.point = mp[id] | "";
       for (JsonObject m : mp["meters"].as<JsonArray>()) f.serials.push_back(m["serial_number"] | "");
@@ -113,8 +118,9 @@ inline void parseHomes(JsonDocument& doc, const std::string& account, time_t now
   for (JsonObject prop : doc["properties"].as<JsonArray>()) {
     time_t out = parseIso(prop["moved_out_at"]), in = parseIso(prop["moved_in_at"]);
     if ((out && out <= now) || in > now) continue;
-    auto elec = points(prop["electricity_meter_points"], "mpan");
-    auto gas = points(prop["gas_meter_points"], "mprn");
+    auto elec = points(prop["electricity_meter_points"], "mpan", false);
+    auto sold = points(prop["electricity_meter_points"], "mpan", true);
+    auto gas = points(prop["gas_meter_points"], "mprn", false);
     size_t n = std::max(elec.size(), gas.size());
     std::string address = plainText(prop["address_line_1"] | "", 28);
     for (size_t i = 0; i < n; i++) {
@@ -122,6 +128,9 @@ inline void parseHomes(JsonDocument& doc, const std::string& account, time_t now
       h.account = account;
       if (elec.size()) h.elec = elec[std::min(i, elec.size() - 1)];
       if (gas.size()) h.gas = gas[std::min(i, gas.size() - 1)];
+      // Export has its own number but uses the same physical meter as import
+      for (auto& x : sold) if (h.sold.point.empty() && sharesMeter(x, h.elec)) h.sold = x;
+      if (h.sold.point.empty() && sold.size() && elec.size() == 1) h.sold = sold[0];
       h.label = address.size() ? address : "Home " + std::to_string(homes.size() + 1);
       if (n > 1) h.label += ", meter " + lastDigits(elec.size() > 1 ? h.elec.point : h.gas.point);
       homes.push_back(h);
@@ -278,4 +287,22 @@ inline void addPlanned(JsonArray rows, std::vector<Dispatch>& out) {
 inline int priceLevel(double now, double average) {
   if (isnan(now) || isnan(average)) return 0;
   return now < average * 0.8 ? -1 : now > average * 1.2 ? 1 : 0;
+}
+
+// Export arrives as a running meter total in Wh. Each half-hour's export is the
+// rise to the next reading, so the half-hour in progress is not counted yet.
+inline std::vector<Slot> parseExport(JsonDocument& doc) {
+  std::vector<Slot> totals, out;
+  for (JsonObject r : doc["data"]["smartMeterTelemetry"].as<JsonArray>()) {
+    double wh = number(r["export"]);
+    if (isnan(wh)) continue;
+    Slot s; s.from = parseIso(r["readAt"]); s.used = wh / 1000;
+    totals.push_back(s);
+  }
+  std::sort(totals.begin(), totals.end(), [](const Slot& a, const Slot& b) { return a.from < b.from; });
+  for (size_t i = 0; i + 1 < totals.size(); i++) {
+    Slot s; s.from = totals[i].from; s.used = totals[i + 1].used - totals[i].used;
+    if (s.used >= 0) out.push_back(s);  // a fall means the meter was replaced
+  }
+  return out;
 }

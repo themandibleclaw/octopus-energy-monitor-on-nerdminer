@@ -44,5 +44,7 @@ Before committing, turn on the hook that blocks `secrets.h` and `.bin` files (on
 - The API key and Wi-Fi password are stored unencrypted on the board. Before giving it away, use **Erase all settings**
   in setup and regenerate the key.
 - One home is shown at a time. The balance covers the whole Octopus account, which can include several homes.
+- Solar or battery export is taken off the bill and forecast, and shown in green. This is untested on a real solar home,
+  so check it against your Octopus bill. Payments from a different export supplier are not included.
 - There are no automatic updates. Install again from the page, without erasing, to update.
 - An independent project, not made or endorsed by Octopus Energy.

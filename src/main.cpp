@@ -17,14 +17,16 @@ static const size_t CHUNK_DAYS = 4;  // days per request: fewer calls, but still
 
 struct Day {
   time_t start = 0;
-  double kwh[2] = {0, 0}, pence[2] = {0, 0}, standing[2] = {0, 0};
-  bool done[2] = {false, false};
+  double kwh[3] = {0, 0, 0}, pence[3] = {0, 0, 0}, standing[3] = {0, 0, 0};
+  bool done[3] = {false, false, false};
+  double cost(int f) const { return pence[f] + standing[f]; }
+  double net() const { return cost(0) + cost(1) - pence[2] + standing[2]; }
 };
 
 TFT_eSPI tft;
 Settings cfg;
 WiFiClientSecure tls;
-Fuel fuels[2];                       // 0 electricity, 1 gas
+Fuel fuels[3];                       // 0 electricity, 1 gas, 2 electricity sold (export)
 std::vector<Day> days;
 double balance = NAN;
 String problem;
@@ -32,16 +34,17 @@ String token;                        // GraphQL login, valid for an hour
 uint32_t tokenAt = 0;
 std::string device[2];               // Home Mini meter IDs, empty if none
 bool deviceChecked = false;
-Tariff todayTariff[2];
+Tariff todayTariff[3];
 SmartSlots smart;                    // Intelligent Octopus Go charging slots
 bool smartFailed = false;
 std::set<time_t> cheapNow;           // the same slots plus planned ones, for the price display
 std::vector<std::string> chargers;   // cars and chargers Octopus controls
 bool chargersChecked = false;
 Day latest;                          // newest complete day
-time_t todayStart[2] = {0, 0};
-double todayKwh[2] = {NAN, NAN}, todayPence[2] = {NAN, NAN}, liveWatts = NAN;
-const uint16_t COL[2] = {TFT_CYAN, TFT_ORANGE};
+time_t todayStart[3] = {0, 0, 0};
+double todayKwh[3] = {NAN, NAN, NAN}, todayPence[3] = {NAN, NAN, NAN}, liveWatts = NAN;
+double billPence[3] = {0, 0, 0};
+const uint16_t COL[3] = {TFT_CYAN, TFT_ORANGE, 0xAFE5};
 const uint16_t DIM = 0x8410;
 
 void status(const String& s) {
@@ -125,7 +128,7 @@ String range(time_t from, time_t to) {
 bool isIntelligentGo(const Agreement& ag) { return ag.tariff.find("-IOG-") != std::string::npos; }
 
 bool fetchTariff(int f, const Agreement& ag, time_t from, time_t to, Tariff& out) {
-  const char* kind = f ? "gas" : "electricity";
+  const char* kind = f == 1 ? "gas" : "electricity";
   String base = String("/v1/products/") + productCode(ag.tariff).c_str() + "/" + kind +
                 "-tariffs/" + ag.tariff.c_str() + "/";
   auto rates = [&](const char* name, std::vector<Rate>& r) {
@@ -158,12 +161,16 @@ bool fetchDays(int f, size_t a, size_t b, const Agreement& ag) {
   std::vector<Slot> slots;
   for (size_t i = fuel.serials.size(); i-- > 0 && slots.empty();) {
     JsonDocument doc;
-    if (!getJson(String("/v1/") + (f ? "gas" : "electricity") + "-meter-points/" +
+    if (!getJson(String("/v1/") + (f == 1 ? "gas" : "electricity") + "-meter-points/" +
                  fuel.point.c_str() + "/meters/" + fuel.serials[i].c_str() + "/consumption/" +
                  range(from, to), true, doc, "Usage"))
       return false;
     slots = parseSlots(doc);
   }
+  // Readings still missing after 5 days are unlikely to come, so stop asking
+  const time_t giveUp = time(nullptr) - 5 * 86400;
+  for (size_t i = a; i < b; i++)
+    if (slots.empty() && dayEnd(days[i].start) < giveUp) days[i].done[f] = true;
   if (slots.empty()) return true;    // not published yet
 
   Tariff tariff;
@@ -175,15 +182,16 @@ bool fetchDays(int f, size_t a, size_t b, const Agreement& ag) {
     size_t n = 0;
     for (auto& s : slots) {
       if (s.from < d.start || s.from >= end) continue;
-      double k = f ? gasKwh(s.used, cfg.gasM3, cfg.calorific) : s.used;
+      double k = f == 1 ? gasKwh(s.used, cfg.gasM3, cfg.calorific) : s.used;
       double c = tariff.cost(k, s.from, cfg.eco7Start, cfg.eco7End, smart);
       if (isnan(c)) { problem = "Tariff: missing rate"; return false; }
       kwh += k; pence += c; n++;
     }
-    if (!n) continue;
+    bool old = end < giveUp;
+    if (!n) { d.done[f] = old; continue; }
     double sc = rateAt(tariff.standing, d.start);
     d.kwh[f] = kwh; d.pence[f] = pence; d.standing[f] = isnan(sc) ? 0 : sc;
-    d.done[f] = n >= (size_t)((end - d.start) / 1800);
+    d.done[f] = old || n >= (size_t)((end - d.start) / 1800);
   }
   return true;
 }
@@ -197,7 +205,7 @@ void fetchFuel(int f) {
     size_t j = i + 1;
     while (j < days.size() && j - i < CHUNK_DAYS && !days[j].done[f] &&
            agreementAt(fuels[f], days[j].start) == ag) j++;
-    status(String("Loading ") + (f ? "gas" : "electricity") + ", day " + String(i + 1) +
+    status(String("Loading ") + (f == 0 ? "electricity" : f == 1 ? "gas" : "export") + ", day " + String(i + 1) +
            " of " + String(days.size()));
     fetchDays(f, i, j, *ag);
     i = j;
@@ -272,6 +280,19 @@ bool loadTodayTariff(int f) {
   return start == todayStart[f];
 }
 
+// Today's export so far. Not every meter reports it, so it can stay empty.
+void sumExport(JsonDocument& d, time_t start) {
+  if (!agreementAt(fuels[2], start) || !loadTodayTariff(2)) return;
+  double kwh = 0, pence = 0;
+  auto slots = parseExport(d);
+  for (auto& s : slots) {
+    if (s.from < start) continue;
+    kwh += s.used;
+    pence += todayTariff[2].cost(s.used, s.from, cfg.eco7Start, cfg.eco7End, SmartSlots());
+  }
+  if (slots.size()) { todayKwh[2] = kwh; todayPence[2] = pence; }
+}
+
 // Today's use so far, from the Home Mini
 void fetchToday(int f) {
   if (!loadTodayTariff(f)) return;
@@ -279,7 +300,8 @@ void fetchToday(int f) {
   JsonDocument d;
   if (!graphql(String("{smartMeterTelemetry(deviceId:\"") + device[f].c_str() + "\",start:\"" +
                isoUtc(start).c_str() + "\",end:\"" + isoUtc(now).c_str() +
-               "\",grouping:HALF_HOURLY){readAt consumptionDelta}}", d)) return;
+               "\",grouping:HALF_HOURLY){readAt consumptionDelta export}}", d)) return;
+  if (f == 0) sumExport(d, start);
   double kwh = 0, pence = 0;
   size_t n = 0;
   for (auto& s : parseTelemetry(d)) {
@@ -348,16 +370,18 @@ double electricityPrice(time_t t) {
 // Top of the screen: power and price now, then today's totals
 void drawLive() {
   char b[48];
-  tft.fillRect(0, 0, 320, 94, TFT_BLACK);
+  const int columns = hasFuel(0) + hasFuel(1) + hasFuel(2);
+  tft.fillRect(0, 0, 320, columns == 3 ? 128 : 94, TFT_BLACK);
   if (device[0].size()) {
     text("Now", 4, 12, 2, DIM);
     if (isnan(liveWatts)) text("--", 36, 8, 4, TFT_WHITE);
     else {
       bool kw = fabs(liveWatts) >= 9999.5;
       snprintf(b, sizeof b, kw ? "%.1f" : "%.0f", kw ? liveWatts / 1000 : liveWatts);
-      tft.setTextDatum(TL_DATUM); tft.setTextColor(TFT_WHITE, TFT_BLACK);
+      uint16_t colour = liveWatts < 0 ? COL[2] : TFT_WHITE;  // negative: selling
+      tft.setTextDatum(TL_DATUM); tft.setTextColor(colour, TFT_BLACK);
       tft.drawString(b, 36, 2, 6);
-      text(kw ? "kW" : "W", 40 + tft.textWidth(b, 6), 19, 4, TFT_WHITE);
+      text(kw ? "kW" : "W", 40 + tft.textWidth(b, 6), 19, 4, colour);
     }
   }
   if (todayStart[0]) {
@@ -375,23 +399,38 @@ void drawLive() {
       text(b, 316, 19, 4, level < 0 ? TFT_GREEN : level > 0 ? TFT_RED : TFT_WHITE, true);
     }
   }
-  const bool both = hasFuel(0) && hasFuel(1);
-  for (int f = 0; f < 2; f++) {
+  static const char* const NAMES[3] = {"Electricity ", "Gas ", "Export "};
+  const bool narrow = columns == 3;
+  int column = 0;
+  for (int f = 0; f < 3; f++) {
     if (!hasFuel(f)) continue;
-    int x = both && f ? 164 : 4;
-    bool live = device[f].size();
-    // Without a Home Mini there is no data for today, so show the latest full day
+    int x = 4 + column++ * (narrow ? 106 : 160);
+    bool live = f == 2 ? !isnan(todayKwh[2]) : device[f].size() > 0;
+    // Without live data, show the latest full day instead
     double kwh = live ? todayKwh[f] : latest.start ? latest.kwh[f] : NAN;
-    double pence = live ? todayPence[f] : latest.start ? latest.pence[f] + latest.standing[f] : NAN;
-    text(String(f ? "Gas " : "Electricity ") + (live || !latest.start ? String("today") : dayName(latest.start)),
-         x, 48, 2, COL[f]);
+    double pence = live ? todayPence[f] : latest.start ? latest.cost(f) : NAN;
+    text(String(narrow && f == 0 ? "Elec " : NAMES[f]) +
+         (live || !latest.start ? String("today") : dayName(latest.start)), x, 48, 2, COL[f]);
     int w = 0;
     if (isnan(pence)) w = text("--", x, 67, 4, TFT_WHITE);
     else { snprintf(b, sizeof b, "#%.2f", pence / 100); w = text(b, x, 67, 4, TFT_WHITE); }
-    if (!isnan(kwh)) { snprintf(b, sizeof b, "%.1f kWh", kwh); text(b, x + w + 6, 71, 2, TFT_WHITE); }
-    if (!both && live && latest.start) {  // one fuel: use the space for the latest full day
+    if (!isnan(kwh)) {
+      snprintf(b, sizeof b, "%.1f kWh", kwh);
+      if (narrow) text(b, x, 94, 2, TFT_WHITE);
+      else text(b, x + w + 6, 71, 2, TFT_WHITE);
+    }
+    if (narrow) {
+      if (live && latest.start) {
+        snprintf(b, sizeof b, " #%.2f", latest.cost(f) / 100);
+        text(dayName(latest.start).substring(0, 3) + b, x, 111, 2, DIM);
+      } else {
+        snprintf(b, sizeof b, "Bill #%.2f", billPence[f] / 100);
+        text(b, x, 111, 2, DIM);
+      }
+    }
+    if (columns == 1 && live && latest.start) {  // use the space for the latest full day
       text(dayName(latest.start), 164, 48, 2, COL[f]);
-      snprintf(b, sizeof b, "#%.2f", (latest.pence[f] + latest.standing[f]) / 100);
+      snprintf(b, sizeof b, "#%.2f", latest.cost(f) / 100);
       w = text(b, 164, 67, 4, TFT_WHITE);
       snprintf(b, sizeof b, "%.1f kWh", latest.kwh[f]);
       text(b, 164 + w + 6, 71, 2, TFT_WHITE);
@@ -399,58 +438,61 @@ void drawLive() {
   }
 }
 
+// Pence to "#1.23", or "-#1.23" when export earned more than was spent
+String money(double pence) {
+  char b[24]; snprintf(b, sizeof b, "%s#%.2f", pence <= -0.5 ? "-" : "", fabs(pence) / 100);
+  return b;
+}
+
 void draw(time_t periodStart, time_t periodEnd) {
   tft.fillScreen(TFT_BLACK);
   char b[48];
-  double total = 0, dayTotal = 0;
+  double total = 0, dayTotal = 0, use[3] = {0, 0, 0};
   int counted = 0;
-  double use[2] = {0, 0}, cost[2] = {0, 0};
+  for (double& p : billPence) p = 0;
   for (auto& d : days) {
     bool full = d.done[0] && d.done[1];
     if (full) latest = d;
     if (d.start < periodStart) continue;
-    for (int f = 0; f < 2; f++) {
-      use[f] += d.kwh[f];
-      cost[f] += d.pence[f] + d.standing[f];
-      total += d.pence[f] + d.standing[f];
-      if (full) dayTotal += d.pence[f] + d.standing[f];
-    }
-    if (full) counted++;
+    for (int f = 0; f < 3; f++) { use[f] += d.kwh[f]; billPence[f] += d.cost(f); }
+    total += d.net();
+    if (full && d.done[2]) { dayTotal += d.net(); counted++; }
   }
   int length = lround((periodEnd - periodStart) / 86400.0);
   drawLive();
 
-  const bool both = hasFuel(0) && hasFuel(1);
-  for (int f = 0; f < 2 && both; f++) {
-    int x = f ? 164 : 4;
+  const int columns = hasFuel(0) + hasFuel(1) + hasFuel(2);
+  int column = 0;
+  for (int f = 0; f < 3 && columns == 2; f++) {
+    if (!hasFuel(f)) continue;
+    int x = 4 + column++ * 160;
     if (latest.start) {
-      snprintf(b, sizeof b, " #%.2f, %.0f kWh", (latest.pence[f] + latest.standing[f]) / 100, latest.kwh[f]);
+      snprintf(b, sizeof b, " #%.2f, %.0f kWh", latest.cost(f) / 100, latest.kwh[f]);
       text(dayName(latest.start).substring(0, 3) + b, x, 95, 2, DIM);
     }
-    snprintf(b, sizeof b, "Bill: #%.2f, %.0f kWh", cost[f] / 100, use[f]);
+    snprintf(b, sizeof b, "Bill: #%.2f, %.0f kWh", billPence[f] / 100, use[f]);
     text(b, x, 111, 2, DIM);
   }
-  snprintf(b, sizeof b, "Bill so far #%.2f", total / 100);
-  const int totalsY = both ? 130 : 98;
-  text(b, 4, totalsY, 2, TFT_WHITE);
-  if (counted) {
-    snprintf(b, sizeof b, "Forecast #%.2f", dayTotal / counted * length / 100);
-    text(b, 316, totalsY, 2, TFT_WHITE, true);
-  }
+  const int totalsY = columns > 1 ? 130 : 98;
+  text("Bill so far " + money(total), 4, totalsY, 2, TFT_WHITE);
+  if (counted) text("Forecast " + money(dayTotal / counted * length), 316, totalsY, 2, TFT_WHITE, true);
 
-  // Last 14 days, stacked: electricity below, gas on top
-  const int base = 210, height = both ? 60 : 90, n = 14, w = 22;
+  // Last 14 days, stacked: electricity below, gas on top, export beside them
+  const int base = 210, height = columns > 1 ? 60 : 90, n = 14, w = 22;
   size_t first = days.size() > n ? days.size() - n : 0;
   double peak = 1;
   for (size_t i = first; i < days.size(); i++)
-    peak = max(peak, days[i].pence[0] + days[i].pence[1] + days[i].standing[0] + days[i].standing[1]);
+    peak = max(peak, max(days[i].cost(0) + days[i].cost(1), days[i].pence[2]));
+  const int bar = hasFuel(2) ? 11 : w - 5;
   for (size_t i = first; i < days.size(); i++) {
     int x = 8 + (i - first) * w, y = base;
     for (int f = 0; f < 2; f++) {
-      int h = lround((days[i].pence[f] + days[i].standing[f]) / peak * height);
-      tft.fillRect(x, y - h, w - 5, h, COL[f]);
+      int h = max(0L, lround(days[i].cost(f) / peak * height));  // Agile can go negative
+      tft.fillRect(x, y - h, bar, h, COL[f]);
       y -= h;
     }
+    int sold = max(0L, lround(days[i].pence[2] / peak * height));
+    if (sold) tft.fillRect(x + bar + 1, base - sold, w - 6 - bar, sold, COL[2]);
     struct tm t; localtime_r(&days[i].start, &t);
     tft.setTextDatum(TC_DATUM); tft.setTextColor(DIM, TFT_BLACK);
     tft.drawString(String(t.tm_mday), x + (w - 5) / 2, base + 3, 1);
@@ -501,6 +543,7 @@ bool findHome() {
   saveHome(homes[at].account, homes.size() > 1 ? homes[at].id() : "");
   fuels[0] = homes[at].elec;
   fuels[1] = homes[at].gas;
+  fuels[2] = homes[at].sold;
   return true;
 }
 
@@ -526,6 +569,7 @@ void refresh() {
   fetchSmart();
   fetchFuel(0);
   fetchFuel(1);
+  fetchFuel(2);
   if (!deviceChecked) findMini();
   fetchBalance();
   draw(pStart, pEnd);

@@ -27,6 +27,7 @@ int main() {
   const time_t now = parseIso("2026-12-01T12:00:00Z");
   std::vector<Home> homes; parseHomes(d, "A-1", now, homes);
   assert(homes.size() == 1 && homes[0].label == "Home 1" && homes[0].id() == "123/9" && homes[0].account == "A-1");
+  assert(homes[0].sold.point == "exp");
   Fuel e = homes[0].elec, g = homes[0].gas;
   assert(e.point == "123" && e.serials.size() == 2 && g.point == "9");
   {  // two properties, one of them with two electricity meters and no gas
@@ -42,7 +43,7 @@ int main() {
     std::vector<Home> h; parseHomes(m, "A-2", now, h);
     assert(h.size() == 3 && h[0].label == "12 HIGH STREET" && h[0].id() == "1000000001111/555");
     assert(h[1].label == "Flat No 2, Caf? Row, meter 2222" && h[2].label == "Flat No 2, Caf? Row, meter 3333");
-    assert(h[2].gas.point.empty() && plainText("abcdefgh", 6) == "abcd..");
+    assert(h[2].gas.point.empty() && h[0].sold.point.empty() && plainText("abcdefgh", 6) == "abcd..");
   }
   assert(agreementAt(e, parseIso("2026-06-30T22:59:00Z"))->tariff == "E-1R-VAR-22-11-01-C");
   assert(agreementAt(e, parseIso("2026-06-30T23:00:00Z"))->tariff == "E-1R-AGILE-24-10-01-C");
@@ -71,6 +72,24 @@ int main() {
   s = parseTelemetry(d);
   assert(s.size() == 2 && s[0].used == 0.25 && s[1].used == 0.5);
   SmartSlots none;
+  {  // export: differences of a running total, in any order, ignoring gaps and resets
+    JsonDocument x;
+    deserializeJson(x, R"({"data":{"smartMeterTelemetry":[
+      {"readAt":"2026-07-01T01:00:00+00:00","export":"1750"},{"readAt":"2026-07-01T00:00:00+00:00","export":"1000.0"},
+      {"readAt":"2026-07-01T00:30:00+00:00","export":1250},{"readAt":"2026-07-01T01:30:00+00:00","export":null},
+      {"readAt":"2026-07-01T02:00:00+00:00","export":"5"}]}})");
+    auto v = parseExport(x);
+    assert(v.size() == 2 && v[0].used == 0.25 && v[1].used == 0.5 && v[1].from == parseIso("2026-07-01T00:30:00Z"));
+    deserializeJson(x, R"({"data":{"smartMeterTelemetry":[{"readAt":"2026-07-01T00:00:00Z","export":null}]}})");
+    assert(parseExport(x).empty());
+    // Two import meters: export belongs to the one with the same serial number
+    deserializeJson(x, R"({"properties":[{"electricity_meter_points":[
+      {"mpan":"1","meters":[{"serial_number":"A"}],"agreements":[{"tariff_code":"E-1R-X-C","valid_from":"2023-01-01T00:00:00Z"}]},
+      {"mpan":"2","meters":[{"serial_number":"B"}],"agreements":[{"tariff_code":"E-1R-X-C","valid_from":"2023-01-01T00:00:00Z"}]},
+      {"mpan":"3","is_export":true,"meters":[{"serial_number":"B"}],"agreements":[{"tariff_code":"E-1R-OUTGOING-VAR-24-10-26-C","valid_from":"2023-01-01T00:00:00Z"}]}]}]})");
+    std::vector<Home> h; parseHomes(x, "A", now, h);
+    assert(h.size() == 2 && h[0].sold.point.empty() && h[1].sold.point == "3");
+  }
   Tariff tf; tf.mode = Tariff::ECO7; tf.unit = {{0, 0, 40}}; tf.night = {{0, 0, 10}};
   assert(tf.cost(1, 3600, 30, 450, none) == 10 && tf.cost(2, 43200, 30, 450, none) == 80);
   tf.mode = Tariff::EV;
