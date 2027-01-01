@@ -2,7 +2,9 @@
 
 Octopus energy monitor for the 2.8" ESP32 display (CYD).
 
-Shows the last complete day, the bill so far, a forecast, account balance and a 14-day chart.
+Shows power and price now, today's electricity and gas, the last complete day, the bill so far,
+a forecast, account balance and a 14-day chart. The price is green when cheap and red when dear
+compared with the day's average.
 
 ## Set up
 0. After cloning, turn on the commit hook that blocks `secrets.h` and `.bin` files (once per clone):

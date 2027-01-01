@@ -71,5 +71,11 @@ int main() {
   // The allowance resets at midday
   auto noon = smartSlots({{parseIso("2026-12-01T06:00:00Z"), parseIso("2026-12-01T14:00:00Z"), 16}});
   assert(ev("2026-12-01T11:30:00Z", noon) == 20 && ev("2026-12-01T13:30:00Z", noon) == 20);
+  assert(isBoost("bump-charge") && isBoost("BOOST") && !isBoost("smart-charge") && !isBoost(""));
+  deserializeJson(d, R"([{"start":"2026-12-01T13:00:00+00:00","end":"2026-12-01T13:30:00+00:00","type":"SMART"},
+    {"start":"2026-12-01T15:00:00+00:00","end":"2026-12-01T15:30:00+00:00","type":"BOOST"}])");
+  std::vector<Dispatch> plan; addPlanned(d.as<JsonArray>(), plan);
+  assert(plan.size() == 1 && ev("2026-12-01T13:00:00Z", smartSlots(plan)) == 20);
+  assert(priceLevel(6.5, 30) == -1 && priceLevel(37.7, 30) == 1 && priceLevel(25, 25) == 0 && priceLevel(NAN, 1) == 0);
   std::cout << "all passed\n";
 }

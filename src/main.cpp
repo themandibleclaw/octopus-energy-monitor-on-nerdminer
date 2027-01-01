@@ -37,6 +37,10 @@ bool deviceChecked = false;
 Tariff todayTariff[2];
 SmartSlots smart;                    // Intelligent Octopus Go charging slots
 bool smartFailed = false;
+std::set<time_t> cheapNow;           // the same slots plus planned ones, for the price display
+std::vector<std::string> chargers;   // cars and chargers Octopus controls
+bool chargersChecked = false;
+Day latest;                          // newest complete day
 time_t todayStart[2] = {0, 0};
 double todayKwh[2] = {NAN, NAN}, todayPence[2] = {NAN, NAN}, liveWatts = NAN;
 const uint16_t COL[2] = {TFT_CYAN, TFT_ORANGE};
@@ -201,6 +205,23 @@ void fetchFuel(int f) {
   }
 }
 
+void fetchPlanned(std::vector<Dispatch>& out) {
+  if (!chargersChecked) {
+    JsonDocument d;
+    if (!graphql("{devices(accountNumber:\"" OCTOPUS_ACCOUNT "\"){id __typename}}", d)) return;
+    for (JsonObject x : d["data"]["devices"].as<JsonArray>()) {
+      std::string type = x["__typename"] | "";
+      if (type == "SmartFlexVehicle" || type == "SmartFlexChargePoint") chargers.push_back(x["id"] | "");
+    }
+    chargersChecked = true;
+  }
+  for (auto& id : chargers) {
+    JsonDocument d;
+    if (graphql(String("{flexPlannedDispatches(deviceId:\"") + id.c_str() + "\"){start end type}}", d))
+      addPlanned(d["data"]["flexPlannedDispatches"], out);
+  }
+}
+
 // Intelligent Octopus Go only: when the car was smart-charged
 void fetchSmart() {
   const Agreement* ag = agreementAt(fuels[0], time(nullptr));
@@ -219,6 +240,8 @@ void fetchSmart() {
   std::vector<Dispatch> all;
   for (auto& x : seen) all.push_back(x.second);
   smart = smartSlots(all);
+  fetchPlanned(all);
+  cheapNow = smartSlots(all).cheap;
   if (smartFailed) for (auto& day : days) day.done[0] = false;  // price those days again
   smartFailed = false;
 }
@@ -236,19 +259,24 @@ void findMini() {
   deviceChecked = true;
 }
 
-// Today's use so far, from the Home Mini
-void fetchToday(int f) {
+// Loads today's prices once a day
+bool loadTodayTariff(int f) {
   time_t now = time(nullptr);
   struct tm t; localtime_r(&now, &t);
   time_t start = localMidnight(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
-  if (start != todayStart[f]) {
-    todayKwh[f] = todayPence[f] = NAN;
-    const Agreement* ag = agreementAt(fuels[f], now);
-    String before = problem;
-    if (ag && fetchTariff(f, *ag, start, dayEnd(start), todayTariff[f])) todayStart[f] = start;
-    problem = before;
-    if (start != todayStart[f]) return;
-  }
+  if (start == todayStart[f]) return true;
+  todayKwh[f] = todayPence[f] = NAN;
+  const Agreement* ag = agreementAt(fuels[f], now);
+  String before = problem;
+  if (ag && fetchTariff(f, *ag, start, dayEnd(start), todayTariff[f])) todayStart[f] = start;
+  problem = before;
+  return start == todayStart[f];
+}
+
+// Today's use so far, from the Home Mini
+void fetchToday(int f) {
+  if (!loadTodayTariff(f)) return;
+  time_t now = time(nullptr), start = todayStart[f];
   JsonDocument d;
   if (!graphql(String("{smartMeterTelemetry(deviceId:\"") + device[f].c_str() + "\",start:\"" +
                isoUtc(start).c_str() + "\",end:\"" + isoUtc(now).c_str() +
@@ -276,27 +304,82 @@ void fetchLive() {
   }
 }
 
-bool hasMini() { return device[0].size() || device[1].size(); }
+// Draws text where '#' stands for a pound sign, which the built-in fonts lack.
+// Fonts 2 and 4 only. Returns the width.
+int text(const String& s, int x, int y, int font, uint16_t colour, bool right = false) {
+  static const uint8_t POUND[10] = {0x0E, 0x11, 0x10, 0x10, 0x3C, 0x10, 0x10, 0x10, 0x20, 0x3F};
+  const int scale = font == 4 ? 2 : 1, poundW = font == 4 ? 15 : 8;
+  int at = s.indexOf('#');
+  String a = at < 0 ? s : s.substring(0, at), b = at < 0 ? String("") : s.substring(at + 1);
+  int wa = tft.textWidth(a, font), w = wa + (at < 0 ? 0 : poundW + tft.textWidth(b, font));
+  if (right) x -= w;
+  tft.setTextDatum(TL_DATUM); tft.setTextColor(colour, TFT_BLACK);
+  if (a.length()) tft.drawString(a, x, y, font);
+  if (at < 0) return w;
+  int top = y + (font == 4 ? 1 : 3), row = 0;
+  for (int i = 0; i < 10; i++) {
+    if (scale == 2 && i == 3) continue;  // font 4 digits are 18 pixels tall
+    for (int c = 0; c < 6; c++)
+      if (POUND[i] & (0x20 >> c)) tft.fillRect(x + wa + c * scale + 1, top + row * scale, scale, scale, colour);
+    row++;
+  }
+  if (b.length()) tft.drawString(b, x + wa + poundW, y, font);
+  return w;
+}
 
+String dayName(time_t t) {
+  struct tm l; localtime_r(&t, &l);
+  char b[12]; strftime(b, sizeof b, "%a %d", &l);
+  return b;
+}
+
+double electricityPrice(time_t t) {
+  SmartSlots slots; slots.cheap = cheapNow;
+  return todayTariff[0].cost(1, t, ECO7_NIGHT_START, ECO7_NIGHT_END, slots);
+}
+
+// Top of the screen: power and price now, then today's totals
 void drawLive() {
   char b[48];
-  tft.fillRect(0, 125, 320, 33, TFT_BLACK);
+  tft.fillRect(0, 0, 320, 94, TFT_BLACK);
   if (device[0].size()) {
-    tft.setTextDatum(TL_DATUM); tft.setTextColor(DIM, TFT_BLACK);
-    tft.drawString("Now", 4, 134, 2);
-    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
-    if (isnan(liveWatts)) strcpy(b, "--");
-    else if (fabs(liveWatts) < 9999.5) snprintf(b, sizeof b, "%.0f W", liveWatts);
-    else snprintf(b, sizeof b, "%.1f kW", liveWatts / 1000);
-    tft.drawString(b, 34, 131, 4);
+    text("Now", 4, 12, 2, DIM);
+    if (isnan(liveWatts)) text("--", 36, 8, 4, TFT_WHITE);
+    else {
+      bool kw = fabs(liveWatts) >= 9999.5;
+      snprintf(b, sizeof b, kw ? "%.1f" : "%.0f", kw ? liveWatts / 1000 : liveWatts);
+      tft.setTextDatum(TL_DATUM); tft.setTextColor(TFT_WHITE, TFT_BLACK);
+      tft.drawString(b, 36, 2, 6);
+      text(kw ? "kW" : "W", 40 + tft.textWidth(b, 6), 19, 4, TFT_WHITE);
+    }
   }
-  tft.setTextDatum(TR_DATUM);
+  if (todayStart[0]) {
+    time_t now = halfHour(time(nullptr));
+    double price = electricityPrice(now), sum = 0;
+    int n = 0;
+    for (time_t t = todayStart[0]; t < dayEnd(todayStart[0]); t += 1800) {
+      double x = electricityPrice(t);
+      if (!isnan(x)) { sum += x; n++; }
+    }
+    if (!isnan(price)) {
+      int level = priceLevel(price, n ? sum / n : NAN);
+      text("Price now", 316, 0, 2, DIM, true);
+      snprintf(b, sizeof b, "%.1fp", price);
+      text(b, 316, 19, 4, level < 0 ? TFT_GREEN : level > 0 ? TFT_RED : TFT_WHITE, true);
+    }
+  }
   for (int f = 0; f < 2; f++) {
-    if (isnan(todayKwh[f])) continue;
-    if (isnan(todayPence[f])) snprintf(b, sizeof b, "Today %.1f kWh", todayKwh[f]);
-    else snprintf(b, sizeof b, "Today %.2f, %.1f kWh", todayPence[f] / 100, todayKwh[f]);
-    tft.setTextColor(COL[f], TFT_BLACK);
-    tft.drawString(b, 316, f ? 141 : 125, 2);
+    int x = f ? 164 : 4;
+    bool live = device[f].size();
+    // Without a Home Mini there is no data for today, so show the latest full day
+    double kwh = live ? todayKwh[f] : latest.start ? latest.kwh[f] : NAN;
+    double pence = live ? todayPence[f] : latest.start ? latest.pence[f] + latest.standing[f] : NAN;
+    text(String(f ? "Gas " : "Electricity ") + (live || !latest.start ? String("today") : dayName(latest.start)),
+         x, 48, 2, COL[f]);
+    int w = 0;
+    if (isnan(pence)) w = text("--", x, 67, 4, TFT_WHITE);
+    else { snprintf(b, sizeof b, "#%.2f", pence / 100); w = text(b, x, 67, 4, TFT_WHITE); }
+    if (!isnan(kwh)) { snprintf(b, sizeof b, "%.1f kWh", kwh); text(b, x + w + 6, 71, 2, TFT_WHITE); }
   }
 }
 
@@ -305,11 +388,10 @@ void draw(time_t periodStart, time_t periodEnd) {
   char b[48];
   double total = 0, dayTotal = 0;
   int counted = 0;
-  const Day* last = nullptr;
   double use[2] = {0, 0}, cost[2] = {0, 0};
   for (auto& d : days) {
     bool full = d.done[0] && d.done[1];
-    if (full) last = &d;
+    if (full) latest = d;
     if (d.start < periodStart) continue;
     for (int f = 0; f < 2; f++) {
       use[f] += d.kwh[f];
@@ -320,64 +402,49 @@ void draw(time_t periodStart, time_t periodEnd) {
     if (full) counted++;
   }
   int length = lround((periodEnd - periodStart) / 86400.0);
-
-  tft.setTextDatum(TL_DATUM); tft.setTextColor(DIM, TFT_BLACK);
-  tft.drawString("This bill so far", 4, 2, 2);
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  snprintf(b, sizeof b, "GBP %.2f", total / 100); tft.drawString(b, 4, 20, 4);
-  tft.setTextDatum(TR_DATUM); tft.setTextColor(DIM, TFT_BLACK);
-  if (counted) {
-    snprintf(b, sizeof b, "Forecast %.2f", dayTotal / counted * length / 100);
-    tft.drawString(b, 316, 2, 2);
-  }
-  if (!isnan(balance)) {
-    snprintf(b, sizeof b, "Balance %.2f %s", fabs(balance), balance < 0 ? "owed" : "credit");
-    tft.setTextColor(balance < 0 ? TFT_RED : TFT_GREEN, TFT_BLACK);
-    tft.drawString(b, 316, 22, 2);
-  }
+  drawLive();
 
   for (int f = 0; f < 2; f++) {
     int x = f ? 164 : 4;
-    tft.setTextDatum(TL_DATUM); tft.setTextColor(COL[f], TFT_BLACK);
-    tft.drawString(f ? "Gas" : "Electricity", x, 50, 2);
-    tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    if (last) snprintf(b, sizeof b, "%.2f", (last->pence[f] + last->standing[f]) / 100);
-    else strcpy(b, "--");
-    tft.drawString(b, x, 68, 4);
-    if (last) {
-      struct tm t; localtime_r(&last->start, &t);
-      char day[12]; strftime(day, sizeof day, "%a %d", &t);
-      snprintf(b, sizeof b, "%s: %.1f kWh", day, last->kwh[f]);
-      tft.setTextColor(DIM, TFT_BLACK); tft.drawString(b, x, 92, 2);
+    if (latest.start) {
+      snprintf(b, sizeof b, " #%.2f, %.0f kWh", (latest.pence[f] + latest.standing[f]) / 100, latest.kwh[f]);
+      text(dayName(latest.start).substring(0, 3) + b, x, 95, 2, DIM);
     }
-    tft.setTextColor(DIM, TFT_BLACK);
-    snprintf(b, sizeof b, "Bill: %.2f, %.0f kWh", cost[f] / 100, use[f]);
-    tft.drawString(b, x, 108, 2);
+    snprintf(b, sizeof b, "Bill: #%.2f, %.0f kWh", cost[f] / 100, use[f]);
+    text(b, x, 111, 2, DIM);
+  }
+  snprintf(b, sizeof b, "Bill so far #%.2f", total / 100);
+  text(b, 4, 130, 2, TFT_WHITE);
+  if (counted) {
+    snprintf(b, sizeof b, "Forecast #%.2f", dayTotal / counted * length / 100);
+    text(b, 316, 130, 2, TFT_WHITE, true);
   }
 
-  if (hasMini()) drawLive();
-
   // Last 14 days, stacked: electricity below, gas on top
-  const int base = 208, height = hasMini() ? 48 : 76, n = 14, w = 22;
+  const int base = 210, height = 60, n = 14, w = 22;
   size_t first = days.size() > n ? days.size() - n : 0;
   double peak = 1;
   for (size_t i = first; i < days.size(); i++)
     peak = max(peak, days[i].pence[0] + days[i].pence[1] + days[i].standing[0] + days[i].standing[1]);
-  tft.setTextDatum(TC_DATUM); tft.setTextColor(DIM, TFT_BLACK);
   for (size_t i = first; i < days.size(); i++) {
-    int x = 6 + (i - first) * w, y = base;
+    int x = 8 + (i - first) * w, y = base;
     for (int f = 0; f < 2; f++) {
       int h = lround((days[i].pence[f] + days[i].standing[f]) / peak * height);
       tft.fillRect(x, y - h, w - 5, h, COL[f]);
       y -= h;
     }
     struct tm t; localtime_r(&days[i].start, &t);
+    tft.setTextDatum(TC_DATUM); tft.setTextColor(DIM, TFT_BLACK);
     tft.drawString(String(t.tm_mday), x + (w - 5) / 2, base + 3, 1);
   }
   time_t now = time(nullptr);
   struct tm t; localtime_r(&now, &t);
   strftime(b, sizeof b, "Updated %H:%M", &t);
   status(problem.length() ? problem : String(b));
+  if (!problem.length() && !isnan(balance)) {
+    snprintf(b, sizeof b, "Balance #%.2f %s", fabs(balance), balance < 0 ? "owed" : "credit");
+    text(b, 316, 224, 2, balance < 0 ? TFT_RED : TFT_GREEN, true);
+  }
 }
 
 void refresh() {
@@ -433,21 +500,23 @@ void setup() {
 
 void loop() {
   static uint32_t last = 0, lastToday = 0, lastGas = 0, lastLive = 0;
-  static bool ran = false, mini = false;
+  static bool ran = false, started = false;
   uint32_t wait = problem.length() ? 5UL * 60 * 1000 : REFRESH_MS;
   if (!ran || millis() - last > wait) { refresh(); last = millis(); ran = true; }
-  if (hasMini()) {
-    bool redraw = false;
-    auto due = [&](int f, uint32_t& at, uint32_t every) {
-      if (device[f].empty() || (mini && millis() - at <= every)) return false;
-      at = millis();
-      return redraw = true;
-    };
-    if (due(0, lastToday, TODAY_MS)) fetchToday(0);
-    if (due(1, lastGas, GAS_MS)) fetchToday(1);
-    if (due(0, lastLive, LIVE_SECONDS * 1000UL)) fetchLive();
-    mini = true;
-    if (redraw) drawLive();
+  bool redraw = !started || millis() - lastLive > LIVE_SECONDS * 1000UL;
+  auto due = [&](int f, uint32_t& at, uint32_t every) {
+    if (device[f].empty() || (started && millis() - at <= every)) return false;
+    at = millis();
+    return redraw = true;
+  };
+  if (due(0, lastToday, TODAY_MS)) fetchToday(0);
+  if (due(1, lastGas, GAS_MS)) fetchToday(1);
+  if (redraw) {
+    lastLive = millis();
+    if (device[0].size()) fetchLive();
+    if (fuels[0].point.size()) loadTodayTariff(0);
+    if (days.size()) drawLive();
+    started = true;
   }
   delay(200);
 }

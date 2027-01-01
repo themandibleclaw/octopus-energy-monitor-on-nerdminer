@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <algorithm>
 #include <map>
@@ -202,11 +203,16 @@ inline std::vector<Slot> parseTelemetry(JsonDocument& doc) {
   return out;
 }
 
+// Manual boosts are not smart charging, so they earn no cheap slots
+inline bool isBoost(const char* s) {
+  return !strcasecmp(s, "bump-charge") || !strcasecmp(s, "boost");
+}
+
 inline std::vector<Dispatch> parseDispatches(JsonDocument& doc) {
   std::vector<Dispatch> out;
   for (JsonObject r : doc["data"]["completedDispatches"].as<JsonArray>()) {
     const char* src = r["meta"]["source"] | "";
-    if (strstr(src, "bump") || strstr(src, "BUMP")) continue;  // manual boost, not smart charging
+    if (isBoost(src)) continue;
     Dispatch d;
     d.from = parseIso(r["start"]); d.to = parseIso(r["end"]);
     double k = number(r["delta"]);
@@ -214,4 +220,20 @@ inline std::vector<Dispatch> parseDispatches(JsonDocument& doc) {
     out.push_back(d);
   }
   return out;
+}
+
+// Slots planned or in progress for one car or charger
+inline void addPlanned(JsonArray rows, std::vector<Dispatch>& out) {
+  for (JsonObject r : rows) {
+    if (isBoost(r["type"] | "")) continue;
+    Dispatch d;
+    d.from = parseIso(r["start"]); d.to = parseIso(r["end"]);
+    out.push_back(d);
+  }
+}
+
+// -1 cheap, 0 normal, 1 dear, compared with the day's average price
+inline int priceLevel(double now, double average) {
+  if (isnan(now) || isnan(average)) return 0;
+  return now < average * 0.8 ? -1 : now > average * 1.2 ? 1 : 0;
 }
