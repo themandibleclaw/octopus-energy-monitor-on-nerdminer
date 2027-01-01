@@ -5,6 +5,8 @@ Octopus energy monitor for the 2.8" ESP32 display (CYD).
 Shows the last complete day, the bill so far, a forecast, account balance and a 14-day chart.
 
 ## Set up
+0. After cloning, turn on the commit hook that blocks `secrets.h` and `.bin` files (once per clone):
+   `git config core.hooksPath .githooks`
 1. Install VS Code with the pioarduino (or PlatformIO) extension and open this folder.
 2. Copy `include/secrets.example.h` to `include/secrets.h` and fill it in.
    Your API key and account number are in your Octopus online account, under API access.

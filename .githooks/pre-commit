@@ -1,0 +1,9 @@
+#!/bin/sh
+# Blocks secrets.h and .bin files, even if they were added with "git add -f".
+bad=$(git -c core.quotePath=false diff --cached --name-only --no-renames --diff-filter=d |
+      grep -iE '(^|/)secrets\.h$|\.bin$')
+[ -z "$bad" ] && exit 0
+echo "Commit blocked: these files can contain your Wi-Fi password and API key:" >&2
+echo "$bad" | sed 's/^/  /' >&2
+echo "Unstage each one with: git rm --cached <file>" >&2
+exit 1
